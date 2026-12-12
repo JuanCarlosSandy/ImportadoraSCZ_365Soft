@@ -2,7 +2,7 @@
   <main class="main">
     <Toast :breakpoints="{ '920px': { width: '100%', right: '0', left: '0' } }" style="padding-top: 10px;"
       appendTo="body" :baseZIndex="99999"></Toast>
-    <div class="loading-overlay" v-if="isLoading">
+    <div class="loading-overlay" v-if="isLoading || guardandoEdicionPrecios">
       <div class="loading-container">
         <div class="spinner"></div>
         <div class="loading-text">LOADING...</div>
@@ -25,47 +25,79 @@
         <div class="search-bar">
           <span class="p-input-icon-left">
             <i class="pi pi-search" />
-            <InputText v-model="buscar" placeholder="Buscar artículo" class="p-inputtext-sm input-full" @keyup="buscarArticulo" />
+            <InputText v-model="buscar" placeholder="Buscar artículo" class="p-inputtext-sm input-full" :disabled="guardandoEdicionPrecios" @keyup="buscarArticulo" />
           </span>
 
           <!-- 🔥 NUEVO BUSCADOR -->
           <span style="margin-left: 10px; width: 100%;; display: inline-block;">
             <Dropdown v-model="comprobanteSeleccionado" :options="listaComprobantes" optionLabel="num_comprobante"
               optionValue="num_comprobante" placeholder="Seleccione N° de DIM" class="dropdown-full"
-              style="width: 100%;" @change="buscarPorComprobante" filter showClear />
+              style="width: 100%;" :disabled="guardandoEdicionPrecios" @change="buscarPorComprobante" filter showClear />
           </span>
         </div>
         <div class="toolbar">
+          <Button v-if="puedeEditarPreciosTabla && !edicionPreciosTabla" label="Editar precios"
+            icon="pi pi-pencil" class="p-button-warning p-button-sm btn-sm-input"
+            :disabled="isLoading || guardandoEdicionPrecios" @click="iniciarEdicionPreciosTabla" />
+          <Button v-if="edicionPreciosTabla" label="Guardar cambios" icon="pi pi-save"
+            class="p-button-success p-button-sm btn-sm-input"
+            :disabled="guardandoEdicionPrecios || cantidadCambiosPrecios === 0 || erroresEdicionPrecios > 0"
+            @click="guardarEdicionPreciosTabla" />
+          <Button v-if="edicionPreciosTabla" label="Cancelar" icon="pi pi-times"
+            class="p-button-secondary p-button-sm btn-sm-input" :disabled="guardandoEdicionPrecios"
+            @click="cancelarEdicionPreciosTabla" />
           <Button :label="mostrarLabel ? 'Nuevo' : ''" icon="pi pi-plus" class="p-button-secondary p-button-sm btn-sm-input"
-            @click="abrirModal('articulo', 'registrar')" />
+            @click="abrirModal('articulo', 'registrar')" :disabled="edicionPreciosTabla" />
           <Button :label="mostrarLabel ? 'Excel' : ''" icon="pi pi-file-excel" class="p-button-success p-button-sm btn-sm-input"
-            @click="descargarReporteExcel()" :disabled="isLoading" />
+            @click="descargarReporteExcel()" :disabled="isLoading || edicionPreciosTabla" />
           <Button :label="mostrarLabel ? 'PDF' : ''" icon="pi pi-file-pdf" class="p-button-danger p-button-sm btn-sm-input"
-            @click="descargarReportePDF()" :disabled="isLoading" />
+            @click="descargarReportePDF()" :disabled="isLoading || edicionPreciosTabla" />
           <Button :label="mostrarLabel ? 'Importar' : ''" icon="pi pi-upload" class="p-button-help p-button-sm btn-sm-input"
-            @click="validarPermisoImportar()" />
+            @click="validarPermisoImportar()" :disabled="edicionPreciosTabla" />
         </div>
+      </div>
+      <div v-if="edicionPreciosTabla" class="edicion-precios-resumen">
+        <div>
+          <i class="pi pi-pencil"></i>
+          <strong>Modo edición de costos y precios</strong>
+          <span> · {{ cantidadProductosPrecios }} producto(s), {{ cantidadCambiosPrecios }} cambio(s) pendiente(s).</span>
+        </div>
+        <small>Los costos se editan en Bs y los precios de venta en {{ monedaPrincipal[1] || 'Bs' }}.
+          Puedes buscar y cambiar de página sin perder los cambios. No se modificará el stock ni otros datos.</small>
+        <small v-if="erroresEdicionPrecios" class="edicion-precios-error">
+          Hay {{ erroresEdicionPrecios }} importe(s) inválido(s). Corrige los campos en rojo antes de guardar.
+        </small>
+        <small v-if="mensajeErrorPreciosTabla" class="edicion-precios-error">{{ mensajeErrorPreciosTabla }}</small>
       </div>
       <DataTable :value="arrayArticulo" class="p-datatable-gridlines p-datatable-sm tabla-pro"
         responsiveLayout="scroll">
-        <Column v-for="(column, index) in computedColumns" :key="index" :field="column.field" :header="column.header">
+        <Column v-for="(column, index) in computedColumns" :key="column.field" :field="column.field" :header="column.header">
           <template #body="slotProps">
             <span v-if="column.type === 'button'">
               <Button v-if="column.field === 'acciones'" icon="pi pi-pencil" class="p-button-warning btn-mini"
-                @click="abrirModal('articulo', 'actualizar', slotProps.data)" v-tooltip.top="'Editar'" />
+                @click="abrirModal('articulo', 'actualizar', slotProps.data)" :disabled="edicionPreciosTabla" v-tooltip.top="'Editar'" />
               <Button v-if="column.field === 'acciones' && slotProps.data.condicion" icon="pi pi-ban"
                 class="p-button-danger btn-mini" @click="desactivarArticulo(slotProps.data.id)"
-                v-tooltip.top="'Desactivar'" />
+                v-tooltip.top="'Desactivar'" :disabled="edicionPreciosTabla" />
               <Button v-if="column.field === 'acciones' && !slotProps.data.condicion" icon="pi pi-check-circle"
                 class="p-button-success btn-mini" @click="activarArticulo(slotProps.data.id)"
-                v-tooltip.top="'Activar'" />
-              <Button v-if="column.field === 'detalles'" label="Ver Detalles" icon="pi pi-info-circle"
-                class="p-button-info btn-mini" @click="mostrarDetalles(slotProps.data)" v-tooltip.top="'Ver'" />
+                v-tooltip.top="'Activar'" :disabled="edicionPreciosTabla" />
+              <Button v-if="column.field === 'acciones'" label="Ver Detalles" icon="pi pi-info-circle"
+                class="p-button-info btn-mini" @click="mostrarDetalles(slotProps.data)" :disabled="edicionPreciosTabla" v-tooltip.top="'Ver'" />
             </span>
             <span v-else-if="column.field === 'codigo'" :class="slotProps.data.descuento > 0 ? 'codigo-descuento' : ''"
               :title="slotProps.data.codigo">
               {{ slotProps.data.codigo }}
             </span>
+            <div v-else-if="edicionPreciosTabla && esCampoPrecioTabla(column.field)" class="edicion-precio-celda">
+              <input type="text" inputmode="decimal"
+                :value="valorPrecioTabla(slotProps.data, column.field)"
+                :class="['p-inputtext p-component p-inputtext-sm edicion-precio-input', clasePrecioTabla(slotProps.data, column.field)]"
+                :aria-label="column.header + ' - ' + slotProps.data.codigo"
+                :disabled="guardandoEdicionPrecios"
+                @input="cambiarPrecioTabla(slotProps.data, column.field, $event.target.value)" />
+              <small>{{ esCostoTabla(column.field) ? 'Bs' : (monedaPrincipal[1] || 'Bs') }}</small>
+            </div>
             <span v-else-if="column.type === 'dynamicPrice'">
               {{
                 (
@@ -487,7 +519,7 @@
     <DialogAlmacenes v-if="mostrarDialogoAlmacen" :visible.sync="mostrarDialogoAlmacen"
       @close="cerrarDialogos('Almacen')" @almacen-seleccionado="manejarAlmacenSeleccionado" />
     <ImportarExcelNewView v-if="mostrarDialogoImportar" :visible.sync="mostrarDialogoImportar"
-      @cerrar="cerrarDialogos('Importar')" />
+      @cerrar="cerrarDialogos('Importar')" @actualizado="listarArticulo(1, buscar, criterio)" />
   </main>
 </template>
 
@@ -572,6 +604,12 @@ export default {
       criterio: "nombre",
       buscar: "",
       arrayArticulo: [], // Datos del producto
+      edicionPreciosTabla: false,
+      guardandoEdicionPrecios: false,
+      borradoresPreciosTabla: {},
+      tasaEdicionPrecios: 1,
+      mensajeErrorPreciosTabla: '',
+      secuenciaListadoArticulos: 0,
       dialogVisible: false,
       agregarStock: false,
       fechaVencimientoSeleccion: false,
@@ -702,7 +740,6 @@ export default {
         { field: "nombre_proveedor", header: "PROVEEDOR" },
         { field: "nombre_categoria", header: "CATEGORIA" },
         { field: "precio_costo_unid", header: "COSTO COMPRA" },
-        { field: "detalles", header: "Detalles", type: "button" },
       ],
     };
   },
@@ -716,6 +753,20 @@ export default {
     }
   },
   computed: {
+    puedeEditarPreciosTabla() {
+      return [1, 4].indexOf(Number(this.idrol)) !== -1;
+    },
+    cantidadProductosPrecios() {
+      return Object.keys(this.borradoresPreciosTabla).length;
+    },
+    cantidadCambiosPrecios() {
+      return Object.values(this.borradoresPreciosTabla)
+        .reduce((total, item) => total + Object.keys(item.campos).length, 0);
+    },
+    erroresEdicionPrecios() {
+      return Object.values(this.borradoresPreciosTabla).reduce((total, item) =>
+        total + Object.values(item.campos).filter(campo => !campo.valido).length, 0);
+    },
     esFechaVencida() {
       if (!this.datosFormulario.fecha_venc_descuento) return false;
 
@@ -781,23 +832,22 @@ export default {
       }
     },
     computedColumns() {
-      const dynamicColumns = this.precios.map((precio, index) => ({
+    const dynamicColumns = this.precios.map((precio, index) => ({
         field: `precio_${["uno", "dos", "tres", "cuatro"][index]}`,
         header: `PRECIO ${precio.nombre_precio}`,
         type: "dynamicPrice",
-      }));
-      const index =
-        this.headers.findIndex(
-          (header) => header.field === "precio_costo_unid"
-        ) + 1;
-      const result = [
+    }));
+
+    const index = this.headers.findIndex(
+        header => header.field === "precio_costo_unid"
+    ) + 1;
+
+    return [
         ...this.headers.slice(0, index),
         ...dynamicColumns,
         ...this.headers.slice(index),
-      ];
-      console.log("RESULTS COMPUTED ", index);
-      return result;
-    },
+    ];
+},
     dialogContainerStyle() {
       if (window.innerWidth <= 480) {
         return { width: "95vw", maxWidth: "95vw", margin: "0 auto" };
@@ -824,6 +874,164 @@ export default {
     },
   },
   methods: {
+    esCostoTabla(campo) {
+      return campo === 'precio_costo_unid' || campo === 'precio_costo_paq';
+    },
+    esCampoPrecioTabla(campo) {
+      return this.esCostoTabla(campo) ||
+        ['precio_uno', 'precio_dos', 'precio_tres', 'precio_cuatro'].indexOf(campo) !== -1;
+    },
+    iniciarEdicionPreciosTabla() {
+      if (!this.puedeEditarPreciosTabla || this.guardandoEdicionPrecios) return;
+      const tasa = parseFloat(this.monedaPrincipal[0]);
+      if (!Number.isFinite(tasa) || tasa <= 0) {
+        this.toastWarning('Espere a que se cargue la configuración de moneda.');
+        return;
+      }
+      this.tasaEdicionPrecios = tasa;
+      this.borradoresPreciosTabla = {};
+      this.mensajeErrorPreciosTabla = '';
+      this.edicionPreciosTabla = true;
+    },
+    importeOriginalTabla(articulo, campo) {
+      // El listado devuelve los costos formateados con Bs y sus valores originales.
+      const raw = this.esCostoTabla(campo) && Object.prototype.hasOwnProperty.call(articulo, campo + '_raw')
+        ? articulo[campo + '_raw'] : articulo[campo];
+      if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+      const numero = parseFloat(raw);
+      return Number.isFinite(numero) ? numero : null;
+    },
+    borradorPrecioTabla(articulo, campo) {
+      const item = this.borradoresPreciosTabla[String(articulo.id)];
+      return item && item.campos[campo] ? item.campos[campo] : null;
+    },
+    valorPrecioTabla(articulo, campo) {
+      const borrador = this.borradorPrecioTabla(articulo, campo);
+      if (borrador) return borrador.texto;
+      const original = this.importeOriginalTabla(articulo, campo);
+      if (original === null) return '';
+      const factor = this.esCostoTabla(campo) ? 1 : this.tasaEdicionPrecios;
+      return (original * factor).toFixed(2);
+    },
+    clasePrecioTabla(articulo, campo) {
+      const borrador = this.borradorPrecioTabla(articulo, campo);
+      if (!borrador) return '';
+      return borrador.valido ? 'edicion-precio-cambiado' : 'edicion-precio-invalido';
+    },
+    analizarImporteTabla(texto, factor) {
+      const limpio = String(texto).trim().replace(',', '.');
+      if (!/^\d+(?:\.\d{1,2})?$/.test(limpio)) return { valido: false, valor: null };
+      const mostrado = Number(limpio);
+      const bruto = mostrado / factor;
+      if (!Number.isFinite(bruto) || bruto < 0 || bruto > 99999999.99) {
+        return { valido: false, valor: null };
+      }
+      return { valido: true, valor: Number(bruto.toFixed(2)) };
+    },
+    cambiarPrecioTabla(articulo, campo, texto) {
+      if (!this.edicionPreciosTabla || this.guardandoEdicionPrecios || !this.esCampoPrecioTabla(campo)) return;
+      const id = String(articulo.id);
+      const previo = this.borradorPrecioTabla(articulo, campo);
+      const original = previo ? previo.original : this.importeOriginalTabla(articulo, campo);
+      const factor = this.esCostoTabla(campo) ? 1 : this.tasaEdicionPrecios;
+      const resultado = this.analizarImporteTabla(texto, factor);
+      const mostradoOriginal = original === null ? '' : (original * factor).toFixed(2);
+      const mostradoNuevo = String(texto).trim().replace(',', '.');
+      const mismo = original === null
+        ? mostradoNuevo === ''
+        : resultado.valido && (Number(mostradoNuevo) === Number(mostradoOriginal) ||
+          resultado.valor === Number(original.toFixed(2)));
+      if (mismo) {
+        if (this.borradoresPreciosTabla[id]) {
+          this.$delete(this.borradoresPreciosTabla[id].campos, campo);
+          if (!Object.keys(this.borradoresPreciosTabla[id].campos).length) {
+            this.$delete(this.borradoresPreciosTabla, id);
+          }
+        }
+        return;
+      }
+      if (!this.borradoresPreciosTabla[id]) {
+        this.$set(this.borradoresPreciosTabla, id, {
+          id: articulo.id, codigo: articulo.codigo, campos: {}
+        });
+      }
+      this.$set(this.borradoresPreciosTabla[id].campos, campo, {
+        original: original, texto: texto, valor: resultado.valor, valido: resultado.valido
+      });
+      this.mensajeErrorPreciosTabla = '';
+    },
+    cancelarEdicionPreciosTabla() {
+      if (this.guardandoEdicionPrecios) return;
+      const refrescar = !!this.mensajeErrorPreciosTabla;
+      this.borradoresPreciosTabla = {};
+      this.mensajeErrorPreciosTabla = '';
+      this.edicionPreciosTabla = false;
+      if (refrescar) {
+        this.listarArticulo(this.pagination.current_page, this.buscar,
+          this.comprobanteSeleccionado ? 'comprobante' : '');
+      }
+    },
+    async guardarEdicionPreciosTabla() {
+      if (!this.edicionPreciosTabla || !this.puedeEditarPreciosTabla || this.guardandoEdicionPrecios ||
+        !this.cantidadCambiosPrecios || this.erroresEdicionPrecios) return;
+      if (this.cantidadProductosPrecios > 1000) {
+        this.toastWarning('Guarde un máximo de 1000 productos por operación.');
+        return;
+      }
+
+      const cambios = Object.values(this.borradoresPreciosTabla).map(item => {
+        const campos = {};
+        const anteriores = {};
+        Object.keys(item.campos).forEach(campo => {
+          campos[campo] = item.campos[campo].valor.toFixed(2);
+          anteriores[campo] = item.campos[campo].original === null
+            ? null : item.campos[campo].original.toFixed(2);
+        });
+        return { id: item.id, campos: campos, anteriores: anteriores };
+      });
+
+      this.guardandoEdicionPrecios = true;
+      this.mensajeErrorPreciosTabla = '';
+      if (this.searchTimeout) clearTimeout(this.searchTimeout);
+      try {
+        const respuesta = await axios.post('/articulo/actualizar', {
+          modo: 'precios_tabla',
+          cambios: cambios
+        });
+        const data = respuesta.data;
+        if (!data || data.status !== 'success') {
+          throw new Error('No se recibió la confirmación de guardado.');
+        }
+        // Actualizar las filas visibles inmediatamente; luego refrescar la página actual.
+        const porId = {};
+        cambios.forEach(item => { porId[String(item.id)] = item.campos; });
+        this.arrayArticulo.forEach(articulo => {
+          const campos = porId[String(articulo.id)];
+          if (!campos) return;
+          Object.keys(campos).forEach(campo => {
+            if (this.esCostoTabla(campo)) {
+              this.$set(articulo, campo + '_raw', campos[campo]);
+              this.$set(articulo, campo, campos[campo] + ' Bs');
+            } else {
+              this.$set(articulo, campo, campos[campo]);
+            }
+          });
+        });
+        this.borradoresPreciosTabla = {};
+        this.edicionPreciosTabla = false;
+        this.toastSuccess(data.actualizados + ' producto(s) actualizado(s) correctamente.');
+        await this.listarArticulo(this.pagination.current_page, this.buscar,
+          this.comprobanteSeleccionado ? 'comprobante' : '');
+      } catch (error) {
+        const data = error.response && error.response.data;
+        this.mensajeErrorPreciosTabla = (data && (data.mensaje || data.message)) ||
+          error.message || 'No se pudieron guardar los cambios.';
+        this.toastError(this.mensajeErrorPreciosTabla);
+        // Los borradores se conservan para corregir o cancelar.
+      } finally {
+        this.guardandoEdicionPrecios = false;
+      }
+    },
     toastSuccess(mensaje) {
       this.$toast.add({
         severity: "success",
@@ -1664,8 +1872,10 @@ export default {
         "&criterio=" + criterio +
         "&num_comprobante=" + (this.comprobanteSeleccionado || '');
 
-      axios.get(url)
+      const secuencia = ++this.secuenciaListadoArticulos;
+      return axios.get(url)
         .then(function (response) {
+          if (secuencia !== me.secuenciaListadoArticulos) return;
           var respuesta = response.data;
           me.arrayArticulo = respuesta.articulos.data;
           me.pagination = respuesta.pagination;
@@ -1682,8 +1892,9 @@ export default {
       this.listarArticulo(page, buscar, criterio);
     },
     onPageChange(event) {
+      if (this.guardandoEdicionPrecios) return;
       const page = Math.floor(event.first / this.pagination.per_page) + 1;
-      this.cambiarPagina(page, this.buscar, this.criterio);
+      this.cambiarPagina(page, this.buscar, this.comprobanteSeleccionado ? 'comprobante' : this.criterio);
     },
     async descargarArchivoReporte(url, nombreArchivo) {
       try {
@@ -2410,6 +2621,35 @@ registrarArticulo(data) {
 </script>
 
 <style scoped>
+.edicion-precios-resumen {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  margin: 8px 0 12px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-radius: 6px;
+  color: #78350f;
+  font-size: 13px;
+}
+.edicion-precios-resumen .edicion-precios-error { color: #b91c1c; font-weight: 600; }
+.edicion-precio-celda {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 108px;
+}
+.edicion-precio-input {
+  width: 88px;
+  min-width: 68px;
+  padding: 5px 6px;
+  text-align: right;
+  font-size: 12px;
+}
+.edicion-precio-celda small { white-space: nowrap; color: #64748b; }
+.edicion-precio-input.edicion-precio-cambiado { background: #fef3c7; border-color: #d97706; }
+.edicion-precio-input.edicion-precio-invalido { background: #fef2f2; border-color: #dc2626; }
 .info-tip {
   display: flex;
   align-items: center;

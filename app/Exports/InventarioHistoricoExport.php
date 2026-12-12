@@ -184,6 +184,13 @@ class InventarioHistoricoExport extends DefaultValueBinder implements
             ],
 
             [
+                'campo' => 'precio_costo_unid',
+                'titulo' => 'Costo Unitario',
+                'ancho' => 22,
+                'tipo' => 'moneda'
+            ],
+
+            [
                 'campo' => 'saldo_stock_total',
                 'titulo' => $config['titulo_stock'],
                 'ancho' => 24,
@@ -278,9 +285,12 @@ class InventarioHistoricoExport extends DefaultValueBinder implements
 
             $valor = $row->{$campo} ?? null;
 
-            if ($columna['tipo'] === 'stock') {
+            if (
+                $columna['tipo'] === 'stock' ||
+                $columna['tipo'] === 'moneda'
+            ) {
 
-                // Mantener cantidades numéricas
+                // Mantener cantidades e importes numéricos
                 $datos[] = is_numeric($valor)
                     ? (float) $valor
                     : 'Sin datos';
@@ -615,6 +625,18 @@ class InventarioHistoricoExport extends DefaultValueBinder implements
                             ->setBold(true);
                     }
 
+                } elseif ($columna['tipo'] === 'moneda') {
+
+                    $sheet->getStyle($rango)
+                        ->getAlignment()
+                        ->setHorizontal(
+                            Alignment::HORIZONTAL_RIGHT
+                        );
+
+                    $sheet->getStyle($rango)
+                        ->getNumberFormat()
+                        ->setFormatCode('#,##0.00" Bs";-#,##0.00" Bs";0.00" Bs";@');
+
                 } elseif (
                     $columna['tipo'] === 'unidad'
                 ) {
@@ -861,7 +883,7 @@ class InventarioHistoricoExport extends DefaultValueBinder implements
                     ->setWrapText(true);
 
                 $sheet->getRowDimension(10)
-                    ->setRowHeight(45);
+                    ->setRowHeight(60);
 
                 /*
                 |--------------------------------------------------------------------------

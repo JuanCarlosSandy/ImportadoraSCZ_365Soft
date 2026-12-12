@@ -1,12 +1,150 @@
 <template>
-    <Dialog :visible.sync="dialogVisible" header="Importar productos" modal :containerStyle="{width: '100%', maxWidth: '800px'}"  @hide="cerrarModal">
+    <Dialog :visible.sync="dialogVisible" header="Importar productos" modal
+        :containerStyle="{width: '100%', maxWidth: modoImportacion === 'actualizar' ? '1100px' : '800px'}"
+        :closable="!actualizacionOcupado" :closeOnEscape="!actualizacionOcupado" @hide="cerrarModal">
         <template #header>
             <div class="modal-header">
                 <h5 class="modal-title" id="myModalLabel"><i class="fa fa-upload"></i> Importar productos</h5>
             </div>
         </template>
         
-        <form @submit.prevent="submitForm">
+        <div v-if="modoImportacion === ''" class="importacion-opciones">
+            <p>Seleccione la operación que desea realizar.</p>
+            <div class="importacion-opcion">
+                <i class="pi pi-plus-circle"></i>
+                <div>
+                    <strong>Importar nuevos datos</strong>
+                    <p>Registrar productos nuevos mediante el proceso de importación actual.</p>
+                    <Button type="button" label="Importar nuevos productos" icon="pi pi-upload"
+                        class="p-button-success p-button-sm" @click="modoImportacion = 'nuevo'" />
+                </div>
+            </div>
+            <div class="importacion-opcion">
+                <i class="pi pi-refresh"></i>
+                <div>
+                    <strong>Actualizar datos existentes</strong>
+                    <p>Descargue los productos activos, edite el Excel y seleccione los campos que desea actualizar.</p>
+                    <Button type="button" label="Actualizar productos" icon="pi pi-refresh"
+                        class="p-button-info p-button-sm" @click="iniciarActualizacion" />
+                </div>
+            </div>
+        </div>
+
+        <div v-else-if="modoImportacion === 'actualizar'" class="actualizacion-excel">
+            <div v-if="actualizacionOcupado" class="actualizacion-ocupado">
+                <ProgressSpinner style="width: 30px; height: 30px" />
+                <span>Procesando. Por favor espere...</span>
+            </div>
+            <Message v-if="actualizacionError" severity="error" :closable="false">{{ actualizacionError }}</Message>
+
+            <div v-if="!actualizacionVista">
+                <h5>1. Descargar y editar el Excel</h5>
+                <p>El archivo contiene todos los productos activos en bolivianos (Bs), sin aplicar los filtros de la pantalla.
+                    Mantenga el encabezado y el código original de cada producto. El código y el stock mínimo no se actualizarán.</p>
+                <Button type="button" label="Descargar productos activos" icon="pi pi-download"
+                    class="p-button-outlined p-button-sm" :disabled="actualizacionOcupado" @click="descargarExcelActualizacion" />
+
+                <h5 class="actualizacion-etapa">2. Seleccionar el archivo editado</h5>
+                <label for="archivoActualizacion">Archivo Excel (.xlsx)</label>
+                <input id="archivoActualizacion" type="file" accept=".xlsx" class="form-control"
+                    :disabled="actualizacionOcupado" @change="seleccionarArchivoActualizacion" />
+                <small v-if="archivoActualizacion">Archivo seleccionado: {{ archivoActualizacion.name }}</small>
+
+                <h5 class="actualizacion-etapa">3. Elegir los campos que desea actualizar</h5>
+                <p>Los campos no seleccionados permanecerán intactos.
+                    Las celdas vacías de campos opcionales seleccionados pueden borrar el dato.
+                    Los costos y precios de venta seleccionados se actualizan por separado; no se recalculan otros campos automáticamente.</p>
+                <div class="actualizacion-acciones">
+                    <Button type="button" label="Seleccionar todos" icon="pi pi-check-square"
+                        class="p-button-outlined p-button-sm" :disabled="actualizacionOcupado"
+                        @click="camposActualizacionSeleccionados = camposActualizacion.map(c => c.campo)" />
+                    <Button type="button" label="Limpiar selección" icon="pi pi-times"
+                        class="p-button-outlined p-button-secondary p-button-sm" :disabled="actualizacionOcupado"
+                        @click="camposActualizacionSeleccionados = []" />
+                </div>
+                <div class="actualizacion-campos">
+                    <label v-for="campo in camposActualizacion" :key="campo.campo" class="actualizacion-campo">
+                        <input type="checkbox" :value="campo.campo" v-model="camposActualizacionSeleccionados"
+                            :disabled="actualizacionOcupado" />
+                        {{ campo.label }}
+                    </label>
+                </div>
+                <div class="actualizacion-acciones">
+                    <Button type="button" label="Volver" icon="pi pi-arrow-left" class="p-button-secondary p-button-sm"
+                        :disabled="actualizacionOcupado" @click="volverMenuActualizacion" />
+                    <Button type="button" label="Comparar y ver cambios" icon="pi pi-eye" class="p-button-success p-button-sm"
+                        :disabled="actualizacionOcupado || !archivoActualizacion || camposActualizacionSeleccionados.length === 0"
+                        @click="previsualizarActualizacion" />
+                </div>
+            </div>
+
+            <div v-else>
+                <h5>{{ resultadoActualizacion ? 'Resultado de la actualización' : '4. Vista previa de los cambios' }}</h5>
+                <div class="actualizacion-resumen">
+                    <div><strong>{{ actualizacionVista.total }}</strong><span>Filas analizadas</span></div>
+                    <div><strong>{{ resultadoActualizacion ? resultadoActualizacion.actualizados : actualizacionVista.cambios.length }}</strong>
+                        <span>{{ resultadoActualizacion ? 'Actualizados' : 'Con cambios' }}</span></div>
+                    <div><strong>{{ actualizacionVista.sinCambios.length }}</strong><span>Sin cambios</span></div>
+                    <div><strong>{{ actualizacionVista.inconsistencias.length }}</strong><span>Inconsistencias</span></div>
+                    <div v-if="resultadoActualizacion"><strong>{{ resultadoActualizacion.omitidos.length }}</strong><span>Omitidos al confirmar</span></div>
+                </div>
+                <Message v-if="!resultadoActualizacion" severity="info" :closable="false">
+                    Revise los valores anteriores y nuevos. No se ha guardado nada todavía.
+                    Solo se actualizarán los productos con cambios válidos; las filas inconsistentes se omitirán completas.
+                </Message>
+                <Message v-else severity="success" :closable="false">
+                    Proceso finalizado: {{ resultadoActualizacion.actualizados }} producto(s) actualizado(s),
+                    {{ resultadoActualizacion.sinCambios }} sin cambios,
+                    {{ resultadoActualizacion.inconsistencias }} con inconsistencias y
+                    {{ resultadoActualizacion.omitidos.length }} omitido(s) al confirmar.
+                </Message>
+                <div class="actualizacion-acciones">
+                    <Button type="button" label="Cambios" class="p-button-sm" :class="pestanaActualizacion === 'cambios' ? 'p-button-info' : 'p-button-outlined'"
+                        @click="pestanaActualizacion = 'cambios'" />
+                    <Button type="button" label="Sin cambios" class="p-button-sm" :class="pestanaActualizacion === 'sinCambios' ? 'p-button-info' : 'p-button-outlined'"
+                        @click="pestanaActualizacion = 'sinCambios'" />
+                    <Button type="button" label="Inconsistencias" class="p-button-sm" :class="pestanaActualizacion === 'inconsistencias' ? 'p-button-info' : 'p-button-outlined'"
+                        @click="pestanaActualizacion = 'inconsistencias'" />
+                    <Button v-if="resultadoActualizacion" type="button" label="Omitidos al confirmar" class="p-button-sm"
+                        :class="pestanaActualizacion === 'omitidos' ? 'p-button-info' : 'p-button-outlined'"
+                        @click="pestanaActualizacion = 'omitidos'" />
+                </div>
+                <DataTable v-if="pestanaActualizacion === 'cambios'" :value="detalleActualizacion"
+                    :paginator="true" :rows="15" class="p-datatable-sm p-datatable-gridlines" responsiveLayout="scroll">
+                    <template #empty>No se detectaron cambios en los campos seleccionados.</template>
+                    <Column field="fila" header="Fila" />
+                    <Column field="codigo" header="Código" />
+                    <Column field="nombre" header="Producto" />
+                    <Column field="campo" header="Campo" />
+                    <Column field="anterior" header="Valor anterior" />
+                    <Column field="nuevo" header="Valor nuevo" />
+                </DataTable>
+                <DataTable v-else-if="pestanaActualizacion === 'sinCambios'" :value="actualizacionVista.sinCambios"
+                    :paginator="true" :rows="15" class="p-datatable-sm p-datatable-gridlines" responsiveLayout="scroll">
+                    <template #empty>No hay registros sin cambios.</template>
+                    <Column field="fila" header="Fila" />
+                    <Column field="codigo" header="Código" />
+                    <Column field="nombre" header="Producto" />
+                </DataTable>
+                <DataTable v-else :value="pestanaActualizacion === 'omitidos' && resultadoActualizacion ? resultadoActualizacion.omitidos : actualizacionVista.inconsistencias"
+                    :paginator="true" :rows="15" class="p-datatable-sm p-datatable-gridlines" responsiveLayout="scroll">
+                    <template #empty>No hay inconsistencias.</template>
+                    <Column field="fila" header="Fila" />
+                    <Column field="codigo" header="Código" />
+                    <Column field="motivo" header="Motivo" />
+                </DataTable>
+                <div class="actualizacion-acciones">
+                    <Button type="button" :label="resultadoActualizacion ? 'Nueva actualización' : 'Volver a selección'"
+                        icon="pi pi-arrow-left" class="p-button-secondary p-button-sm" :disabled="actualizacionOcupado"
+                        @click="volverSeleccionActualizacion" />
+                    <Button v-if="!resultadoActualizacion" type="button" :label="'Confirmar actualización (' + actualizacionVista.cambios.length + ')'"
+                        icon="pi pi-check" class="p-button-success p-button-sm"
+                        :disabled="actualizacionOcupado || !actualizacionVista.token" @click="confirmarActualizacionExcel" />
+                </div>
+            </div>
+        </div>
+
+        <form v-else @submit.prevent="submitForm">
             <div v-if="pageImportar == 0" class="text-center">
                 <div v-if="!selectedFile" class="p-card p-component p-card-dashed p-mb-3" style="cursor: pointer">
                     <label class="custom-file" for="customFile">
@@ -165,7 +303,10 @@
             </div>
         </form>
         <template #footer>
-            <Button icon="pi pi-times" label="Cerrar" class="p-button-secondary p-button-sm" @click="cerrarModal" />
+            <Button v-if="modoImportacion === 'nuevo' && pageImportar === 0" type="button"
+                icon="pi pi-arrow-left" label="Elegir operación" class="p-button-outlined p-button-sm" @click="modoImportacion = ''" />
+            <Button icon="pi pi-times" label="Cerrar" class="p-button-secondary p-button-sm"
+                :disabled="actualizacionOcupado" @click="cerrarModal" />
         </template>
     </Dialog>
 </template>
@@ -205,6 +346,23 @@ export default {
     data() {
         return {
             dialogVisible: this.visible,
+            modoImportacion: '',
+            archivoActualizacion: null,
+            camposActualizacionSeleccionados: [],
+            actualizacionVista: null,
+            resultadoActualizacion: null,
+            actualizacionOcupado: false,
+            actualizacionError: '',
+            pestanaActualizacion: 'cambios',
+            camposActualizacion: [
+                { campo: 'nombre', label: 'Nombre' },
+                { campo: 'idcategoria', label: 'Categoría' },
+                { campo: 'precio_costo_unid', label: 'Precio costo unidad' },
+                { campo: 'precio_costo_paq', label: 'Precio costo paquete' },
+                { campo: 'precio_uno', label: 'Precio venta 1' },
+                { campo: 'precio_dos', label: 'Precio venta 2' },
+                { campo: 'codigo_alfanumerico', label: 'Código de barras (no identificador)' }
+            ],
             pageImportar: 0,
             selectedFile: null,
             selectedDelimiter: ',',
@@ -256,6 +414,22 @@ export default {
 
     },
     computed: {
+        detalleActualizacion() {
+            if (!this.actualizacionVista) return [];
+            const omitidos = new Set(this.resultadoActualizacion
+                ? this.resultadoActualizacion.omitidos.map(item => item.fila) : []);
+            const detalle = [];
+            this.actualizacionVista.cambios.forEach(item => {
+                if (omitidos.has(item.fila)) return;
+                item.cambios.forEach(cambio => detalle.push({
+                    fila: item.fila, codigo: item.codigo, nombre: item.nombre,
+                    campo: cambio.campo,
+                    anterior: cambio.anterior === null || cambio.anterior === '' ? '(vacío)' : cambio.anterior,
+                    nuevo: cambio.nuevo === null || cambio.nuevo === '' ? '(vacío)' : cambio.nuevo
+                }));
+            });
+            return detalle;
+        },
         tableData() {
             return [
                 this.selectedHeadersFromFile.reduce((obj, value, index) => {
@@ -269,6 +443,112 @@ export default {
         }
     },
     methods: {
+        iniciarActualizacion() {
+            this.modoImportacion = 'actualizar';
+            this.descargarExcelActualizacion();
+        },
+        async mensajeErrorActualizacion(error) {
+            let data = error.response && error.response.data;
+            if (data instanceof Blob) {
+                try { data = JSON.parse(await new Response(data).text()); }
+                catch (e) { data = null; }
+            }
+            if (data && data.errors) {
+                return Object.keys(data.errors).map(key => Array.isArray(data.errors[key])
+                    ? data.errors[key].join(' ') : String(data.errors[key])).join(' ');
+            }
+            return (data && (data.mensaje || data.message)) || 'No se pudo completar la operación. Intente nuevamente.';
+        },
+        async descargarExcelActualizacion() {
+            if (this.actualizacionOcupado) return;
+            this.actualizacionOcupado = true;
+            this.actualizacionError = '';
+            try {
+                const response = await axios.get('/articulo/reporteExcel', {
+                    params: { actualizacion: 1 }, responseType: 'blob'
+                });
+                const type = response.headers['content-type'] || '';
+                if (type.indexOf('application/json') !== -1 || type.indexOf('text/html') !== -1) {
+                    throw { response: { data: response.data } };
+                }
+                const blob = new Blob([response.data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                const url = window.URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'articulos_activos_actualizacion.xlsx';
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                window.URL.revokeObjectURL(url);
+            } catch (error) {
+                this.actualizacionError = await this.mensajeErrorActualizacion(error);
+            } finally {
+                this.actualizacionOcupado = false;
+            }
+        },
+        seleccionarArchivoActualizacion(event) {
+            this.actualizacionError = '';
+            const file = event.target.files[0];
+            this.archivoActualizacion = null;
+            if (!file) return;
+            if (!/\.xlsx$/i.test(file.name) || file.size > 20 * 1024 * 1024) {
+                this.actualizacionError = 'Seleccione un archivo .xlsx de hasta 20 MB.';
+                event.target.value = '';
+                return;
+            }
+            this.archivoActualizacion = file;
+        },
+        async previsualizarActualizacion() {
+            if (this.actualizacionOcupado || !this.archivoActualizacion || !this.camposActualizacionSeleccionados.length) return;
+            this.actualizacionOcupado = true;
+            this.actualizacionError = '';
+            try {
+                const formData = new FormData();
+                formData.append('modo', 'previsualizar_actualizacion');
+                formData.append('archivo', this.archivoActualizacion);
+                this.camposActualizacionSeleccionados.forEach(campo => formData.append('campos[]', campo));
+                const response = await axios.post('/articulos/importar', formData);
+                this.actualizacionVista = response.data;
+                this.resultadoActualizacion = null;
+                this.pestanaActualizacion = response.data.cambios.length ? 'cambios'
+                    : (response.data.inconsistencias.length ? 'inconsistencias' : 'sinCambios');
+            } catch (error) {
+                this.actualizacionError = await this.mensajeErrorActualizacion(error);
+            } finally {
+                this.actualizacionOcupado = false;
+            }
+        },
+        async confirmarActualizacionExcel() {
+            if (this.actualizacionOcupado || !this.actualizacionVista || !this.actualizacionVista.token || this.resultadoActualizacion) return;
+            this.actualizacionOcupado = true;
+            this.actualizacionError = '';
+            try {
+                const response = await axios.post('/articulos/importar', {
+                    modo: 'confirmar_actualizacion',
+                    token: this.actualizacionVista.token
+                });
+                this.resultadoActualizacion = response.data;
+                this.pestanaActualizacion = response.data.omitidos.length ? 'omitidos' : 'cambios';
+                this.$emit('actualizado');
+            } catch (error) {
+                this.actualizacionError = await this.mensajeErrorActualizacion(error);
+            } finally {
+                this.actualizacionOcupado = false;
+            }
+        },
+        volverSeleccionActualizacion() {
+            if (this.resultadoActualizacion) this.archivoActualizacion = null;
+            this.actualizacionVista = null;
+            this.resultadoActualizacion = null;
+            this.actualizacionError = '';
+            this.pestanaActualizacion = 'cambios';
+        },
+        volverMenuActualizacion() {
+            this.volverSeleccionActualizacion();
+            this.archivoActualizacion = null;
+            this.camposActualizacionSeleccionados = [];
+            this.modoImportacion = '';
+        },
         formatCellValue(value, field) {
         // Asumiendo que los índices 5-13 corresponden a ciertos campos
         const monedaFields = ['Precio List unidad', 'Precio costo unidad', 'Precio costo paquete', 'Precio venta', 'Precio uno', 'Precio dos', 'Precio tres', 'Precio cuatro', 'Costo compra'];
@@ -797,6 +1077,37 @@ function s2ab(s) {
 </script>
 
 <style scoped>
+.importacion-opciones, .actualizacion-excel {
+    padding: 6px 0;
+}
+.importacion-opcion {
+    display: flex;
+    gap: 16px;
+    align-items: flex-start;
+    padding: 16px;
+    margin: 12px 0;
+    border: 1px solid #dce3eb;
+    border-radius: 8px;
+    background: #f8fafc;
+}
+.importacion-opcion > i { font-size: 26px; color: #28649c; }
+.importacion-opcion p { margin: 6px 0 10px; color: #475569; }
+.actualizacion-excel p { color: #475569; margin: 8px 0; }
+.actualizacion-etapa { border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 18px; }
+.actualizacion-campos {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 8px 12px;
+    margin: 12px 0;
+}
+.actualizacion-campo { display: flex; align-items: center; gap: 8px; margin: 0; }
+.actualizacion-campo input { width: 16px; height: 16px; }
+.actualizacion-acciones { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.actualizacion-resumen { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; margin: 12px 0; }
+.actualizacion-resumen > div { display: flex; flex-direction: column; padding: 12px; background: #f1f5f9; border-radius: 6px; }
+.actualizacion-resumen strong { font-size: 23px; color: #1e3a5f; }
+.actualizacion-resumen span { font-size: 12px; color: #475569; }
+.actualizacion-ocupado { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .custom-file {
     cursor: pointer;
 }

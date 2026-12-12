@@ -15,6 +15,7 @@ use FPDF;
 use App\Inventario;
 use App\Articulo;
 use App\Imports\ArticuloImport;
+use App\Imports\ArticuloActualizacionExcel;
 
 use App\Precio;
 
@@ -101,6 +102,9 @@ class ArticuloController extends Controller
 
         // 💰 Formateo de precios
         $articulos->getCollection()->transform(function ($item) {
+            // Conservar el importe real para la edición directa y la validación de concurrencia.
+            $item->precio_costo_unid_raw = $item->precio_costo_unid;
+            $item->precio_costo_paq_raw = $item->precio_costo_paq;
             $item->precio_costo_unid = number_format((float) $item->precio_costo_unid, 2, '.', '') . ' Bs';
             $item->precio_costo_paq = number_format((float) $item->precio_costo_paq, 2, '.', '') . ' Bs';
             return $item;
@@ -526,6 +530,11 @@ class ArticuloController extends Controller
             ], 403);
         }
 
+        if ($request->input('actualizacion') == '1') {
+            // Todos los activos, sin aplicar filtros de la pantalla.
+            return Excel::download(new ProductExport('', true), 'articulos_activos_actualizacion.xlsx');
+        }
+
         $buscar = $request->buscar;
         return Excel::download(new ProductExport($buscar), 'articulos.xlsx');
     }
@@ -867,6 +876,11 @@ class ArticuloController extends Controller
             ], 403);
         }
 
+        // Reutilizar la ruta POST /articulo/actualizar sin tocar el formulario existente.
+        if ($request->input('modo') === 'precios_tabla') {
+            return $this->actualizarPreciosDesdeTabla($request);
+        }
+
         try {
             DB::beginTransaction();
 
@@ -1056,6 +1070,14 @@ class ArticuloController extends Controller
             ], 403);
         }
 
+        $modo = $request->input('modo', 'nuevo');
+        if (in_array($modo, ['previsualizar_actualizacion', 'confirmar_actualizacion'], true)) {
+            return $this->procesarActualizacionExcel($request, $user->id, $modo);
+        }
+        if ($modo !== 'nuevo') {
+            return response()->json(['mensaje' => 'Modo de importación inválido.'], 422);
+        }
+
         try {
             $request->validate([
                 'archivo' => 'required|mimes:xlsx,xls',
@@ -1077,6 +1099,158 @@ class ArticuloController extends Controller
             Log::error('Error en la importación: ' . $e->getMessage());
 
             return response()->json(['error' => 'Error en la importación', 'mensaje' => $e->getMessage()], 500);
+        }
+    }
+
+    private function procesarActualizacionExcel(Request $request, $usuario, $modo)
+    {
+        set_time_limit(300);
+        ini_set('memory_limit', '1024M');
+
+        $actualizacion = new ArticuloActualizacionExcel();
+        if ($modo === 'previsualizar_actualizacion') {
+            $request->validate([
+                'archivo' => 'required|file|mimes:xlsx|max:20480',
+                'campos' => 'required|array',
+                'campos.*' => 'required|string',
+            ]);
+        } else {
+            $request->validate(['token' => 'required|string|max:64']);
+        }
+
+        try {
+            if ($modo === 'previsualizar_actualizacion') {
+                $resultado = $actualizacion->previsualizar(
+                    $request->file('archivo')->getRealPath(),
+                    $request->input('campos'),
+                    $usuario
+                );
+            } else {
+                $resultado = $actualizacion->confirmar($request->input('token'), $usuario);
+            }
+            return response()->json($resultado);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['mensaje' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            Log::error('Error en actualización masiva de artículos: ' . $e->getMessage());
+            return response()->json([
+                'mensaje' => 'No se pudo completar la operación. Verifique el archivo y genere una nueva vista previa para comprobar el estado de los productos.'
+            ], 500);
+        }
+    }
+
+    /**
+     * Edición masiva de importes desde la tabla.
+     * Solo se guardan campos de precio/costo explícitamente permitidos.
+     */
+    private function actualizarPreciosDesdeTabla(Request $request)
+    {
+        $permitidos = [
+            'precio_costo_unid',
+            'precio_costo_paq',
+            'precio_uno',
+            'precio_dos',
+            'precio_tres',
+            'precio_cuatro',
+        ];
+        $cambios = $request->input('cambios');
+        if (!is_array($cambios) || count($cambios) === 0 || count($cambios) > 1000) {
+            return response()->json([
+                'status' => 'error',
+                'mensaje' => 'Envíe entre 1 y 1000 productos para actualizar.'
+            ], 422);
+        }
+
+        $plan = [];
+        foreach ($cambios as $fila) {
+            if (!is_array($fila) || !isset($fila['id'], $fila['campos'], $fila['anteriores']) ||
+                !is_scalar($fila['id']) || is_bool($fila['id']) || !ctype_digit((string) $fila['id']) ||
+                (int) $fila['id'] <= 0 || !is_array($fila['campos']) ||
+                !is_array($fila['anteriores']) || empty($fila['campos'])) {
+                return response()->json(['status' => 'error', 'mensaje' => 'Datos de actualización inválidos.'], 422);
+            }
+
+            $id = (int) $fila['id'];
+            if (isset($plan[$id])) {
+                return response()->json(['status' => 'error', 'mensaje' => 'Producto repetido en la solicitud.'], 422);
+            }
+
+            $campos = $fila['campos'];
+            $anteriores = $fila['anteriores'];
+            if (array_diff(array_keys($campos), $permitidos) ||
+                array_diff(array_keys($campos), array_keys($anteriores)) ||
+                array_diff(array_keys($anteriores), array_keys($campos))) {
+                return response()->json(['status' => 'error', 'mensaje' => 'Se recibió un campo no permitido o incompleto.'], 422);
+            }
+
+            foreach ($campos as $campo => $valor) {
+                // Decimales no negativos con un máximo de dos decimales.
+                if (!is_scalar($valor) || is_bool($valor) ||
+                    !preg_match('/^\d{1,8}(?:\.\d{1,2})?$/D', (string) $valor) ||
+                    (float) $valor > 99999999.99) {
+                    return response()->json([
+                        'status' => 'error', 'mensaje' => 'Importe inválido en el producto ID ' . $id . ', campo ' . $campo . '.'
+                    ], 422);
+                }
+                $original = $anteriores[$campo];
+                if ($original !== null && (!is_numeric($original) || !is_finite((float) $original))) {
+                    return response()->json(['status' => 'error', 'mensaje' => 'Valor anterior inválido.'], 422);
+                }
+                $campos[$campo] = number_format((float) $valor, 2, '.', '');
+            }
+            $plan[$id] = ['campos' => $campos, 'anteriores' => $anteriores];
+        }
+
+        try {
+            $actualizados = DB::transaction(function () use ($plan) {
+                // Bloquear todos los productos antes de comprobar y actualizar.
+                $articulos = Articulo::whereIn('id', array_keys($plan))
+                    ->orderBy('id', 'asc')->lockForUpdate()->get()->keyBy('id');
+
+                $actualizados = 0;
+                foreach ($plan as $id => $fila) {
+                    $articulo = $articulos->get($id);
+                    if (!$articulo || (int) $articulo->condicion !== 1) {
+                        throw new \DomainException('El producto ID ' . $id . ' ya no está activo. Ningún cambio fue guardado.');
+                    }
+                    $cambioReal = false;
+                    foreach ($fila['campos'] as $campo => $nuevo) {
+                        $actual = $articulo->$campo;
+                        $anterior = $fila['anteriores'][$campo];
+
+                        $coincide = ($actual === null || $anterior === null)
+                            ? $actual === $anterior
+                            : round((float) $actual, 2) === round((float) $anterior, 2);
+                        if (!$coincide) {
+                            throw new \DomainException('El producto ' . $articulo->codigo .
+                                ' cambió en el campo ' . $campo . ' desde que comenzó la edición. Ningún cambio fue guardado. Cancele y vuelva a consultar.');
+                        }
+
+                        if ($actual === null || round((float) $actual, 2) !== round((float) $nuevo, 2)) {
+                            $articulo->$campo = $nuevo;
+                            $cambioReal = true;
+                        }
+                    }
+                    if ($cambioReal) {
+                        $articulo->precio_actualizado_en = now();
+                        if (!$articulo->save()) {
+                            throw new \RuntimeException('No se pudo guardar el artículo.');
+                        }
+                        $actualizados++;
+                    }
+                }
+                return $actualizados;
+            });
+
+            return response()->json(['status' => 'success', 'actualizados' => $actualizados], 200);
+        } catch (\DomainException $e) {
+            return response()->json(['status' => 'error', 'mensaje' => $e->getMessage()], 409);
+        } catch (\Throwable $e) {
+            Log::error('Error al actualizar precios desde la tabla: ' . $e->getMessage());
+            return response()->json([
+                'status' => 'error',
+                'mensaje' => 'No se pudo completar la actualización de precios. Verifique los valores e intente nuevamente.'
+            ], 500);
         }
     }
 

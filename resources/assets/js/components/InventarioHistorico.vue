@@ -128,6 +128,15 @@
         <!-- Producto -->
         <Column field="nombre_producto" header="Producto"></Column>
 
+        <!-- Costo unitario actual -->
+        <Column field="precio_costo_unid" header="Costo Unitario"
+          :bodyStyle="{ textAlign: 'right', whiteSpace: 'nowrap' }">
+          <template #body="slotProps">
+            <span v-if="stockDesconocido(slotProps.data.precio_costo_unid)" class="stock-desconocido">Sin datos</span>
+            <span v-else>{{ Number(slotProps.data.precio_costo_unid).toFixed(2) }} Bs</span>
+          </template>
+        </Column>
+
         <!-- Stock del almacén seleccionado -->
         <Column field="saldo_stock_total" :header="tituloColumnaStock">
           <template #body="slotProps">

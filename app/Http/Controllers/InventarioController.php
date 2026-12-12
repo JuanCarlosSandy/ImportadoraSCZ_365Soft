@@ -2736,6 +2736,8 @@ class InventarioController extends Controller
                 . 'a modificaciones o inconsistencias de registros antiguos.';
         }
 
+        $mensajeHistorial .= ' El costo unitario corresponde al valor actual del artículo.';
+
         /*
         |--------------------------------------------------------------------------
         | 4. Agrupar stock de todos los almacenes
@@ -2811,6 +2813,7 @@ class InventarioController extends Controller
                 'articulos.id',
                 'articulos.codigo',
                 'articulos.nombre AS nombre_producto',
+                'articulos.precio_costo_unid',
                 'articulos.descripcion_fabrica',
                 'articulos.unidad_envase',
                 'proveedores.contacto AS nombre_proveedor',
@@ -3738,17 +3741,19 @@ class InventarioController extends Controller
                 $almacenesColumnas->count();
 
             $anchoCodigo = 25;
-            $anchoProducto = 82;
+            $anchoProducto = 75;
+            $anchoCosto = 30;
 
             if ($cantidadColumnasStock >= 6) {
                 $anchoCodigo = 22;
-                $anchoProducto = 65;
+                $anchoProducto = 55;
             }
 
             $anchoStock = (
                 $anchoTotal
                 - $anchoCodigo
                 - $anchoProducto
+                - $anchoCosto
             ) / $cantidadColumnasStock;
 
             // Código
@@ -3767,6 +3772,15 @@ class InventarioController extends Controller
                 'ancho' => $anchoProducto,
                 'alineacion' => 'L',
                 'tipo' => 'texto'
+            ];
+
+            // Costo unitario actual del artículo
+            $columnas[] = [
+                'campo' => 'precio_costo_unid',
+                'titulo' => 'Costo Unitario',
+                'ancho' => $anchoCosto,
+                'alineacion' => 'R',
+                'tipo' => 'moneda'
             ];
 
             // Stock del almacén seleccionado
@@ -3982,6 +3996,12 @@ class InventarioController extends Controller
                             // Resaltar almacén seleccionado
                             $pdf->SetFont('Arial', 'B', 8);
                         }
+
+                    } elseif ($columna['tipo'] === 'moneda') {
+
+                        $valor = is_numeric($valor)
+                            ? number_format((float) $valor, 2, '.', ',') . ' Bs'
+                            : 'Sin datos';
 
                     } else {
 
