@@ -2,18 +2,61 @@
 
 namespace App\Http\Controllers;
 
-
 use App\Empresa;
 use Illuminate\Http\Request;
 use App\PuntoVenta;
 use App\Sucursales;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Validation\ValidationException;
 
 class SucursalController extends Controller
 {
+    private function esSuperAdministrador()
+    {
+        return \Auth::check() && (int) \Auth::user()->idrol === 4;
+    }
+
+    private function autorizarAdministracionSucursales()
+    {
+        if (!$this->esSuperAdministrador()) {
+            abort(403, 'Solo el superadministrador puede administrar sucursales.');
+        }
+    }
+
+    private function reglasSucursal()
+    {
+        return [
+            'idempresa' => 'required|integer|exists:empresas,id',
+            'nombre' => 'required',
+            'direccion' => 'required',
+            'correo' => 'required|email',
+            'telefono' => 'required',
+            'departamento' => 'required',
+            'codigoSucursal' => 'required|integer|min:0',
+        ];
+    }
+
+    private function codigoSucursalOcupado($idempresa, $codigoSucursal, $ignorarId = null)
+    {
+        $query = Sucursales::where('idempresa', $idempresa)
+            ->where('codigoSucursal', $codigoSucursal);
+
+        if ($ignorarId !== null) {
+            $query->where('id', '<>', $ignorarId);
+        }
+
+        return $query->exists();
+    }
+
+    private function errorCodigoSucursal()
+    {
+        $mensaje = 'El código de sucursal ya está registrado en la empresa seleccionada.';
+
+        return response()->json([
+            'message' => $mensaje,
+            'errors' => ['codigoSucursal' => [$mensaje]],
+        ], 422);
+    }
+
     //listar datos de sucursales
     public function index(Request $request)
     {
@@ -23,14 +66,18 @@ class SucursalController extends Controller
         $buscar = $request->buscar;
     
         $usuario = \Auth::user();
-        $idrol = $usuario->idrol;
-        $idsucursal = $usuario->idsucursal;
-    
+        if (!$usuario) {
+            abort(403);
+        }
+
+        $esSuperAdministrador = $this->esSuperAdministrador();
+
         $query = Sucursales::join('empresas', 'sucursales.idempresa', '=', 'empresas.id')
             ->select(
                 'sucursales.id',
                 'sucursales.idempresa',
                 'empresas.nombre as nombre_empresa',
+                'empresas.nit as nit_empresa',
                 'sucursales.nombre',
                 'sucursales.direccion',
                 'sucursales.correo',
@@ -40,11 +87,22 @@ class SucursalController extends Controller
                 'sucursales.condicion'
             );
     
-        // Aplicar filtro por sucursal si el usuario es rol 1
-        //if ($idrol == 1) {
-        //    $query->where('sucursales.id', $idsucursal);
-        //}
-    
+        // Los demás roles solamente consultan su sucursal asignada.
+        if (!$esSuperAdministrador) {
+            $query->where('sucursales.id', $usuario->idsucursal);
+        }
+
+        // Exponer únicamente los datos necesarios para el selector, nunca el token SIAT.
+        $empresas = Empresa::select('id', 'nombre', 'nit', 'razonSocial');
+
+        if (!$esSuperAdministrador) {
+            $empresas->whereIn('id', function ($q) use ($usuario) {
+                $q->select('idempresa')->from('sucursales')->where('id', $usuario->idsucursal);
+            });
+        }
+
+        $empresas = $empresas->orderBy('nombre', 'asc')->get();
+
         // Búsqueda global en varias columnas
         if (!empty($buscar)) {
             $query->where(function($q) use ($buscar) {
@@ -54,6 +112,7 @@ class SucursalController extends Controller
                   ->orWhere('sucursales.telefono', 'like', "%$buscar%")
                   ->orWhere('sucursales.departamento', 'like', "%$buscar%")
                   ->orWhere('empresas.nombre', 'like', "%$buscar%")
+                  ->orWhere('empresas.nit', 'like', "%$buscar%")
                   ->orWhere('sucursales.codigoSucursal', 'like', "%$buscar%")
                 ;
             });
@@ -70,116 +129,136 @@ class SucursalController extends Controller
                 'from' => $sucursales->firstItem(),
                 'to' => $sucursales->lastItem(),
             ],
-            'sucursales' => $sucursales
+            'sucursales' => $sucursales,
+            'empresas' => $empresas,
+            'esSuperAdministrador' => $esSuperAdministrador,
         ];
     }
     
-    public function obtenerUltimoCodigoSucursal()
+    // Se conserva el endpoint anterior. El máximo se consulta por empresa,
+    // pero no sustituye el código de sucursal habilitado para ese NIT en SIAT.
+    public function obtenerUltimoCodigoSucursal(Request $request)
     {
-        $ultimoCodigo = DB::table('sucursales')
-            ->select('codigoSucursal')
-            ->orderBy('codigoSucursal', 'desc')
-            ->first();
+        $this->autorizarAdministracionSucursales();
 
-        return response()->json(['ultimoCodigo' => $ultimoCodigo->codigoSucursal]);
+        $idempresa = $request->idempresa;
+
+        // Compatibilidad con llamadas anteriores que no enviaban idempresa.
+        if ($idempresa === null || $idempresa === '') {
+            $sucursal = Sucursales::findOrFail(\Auth::user()->idsucursal);
+            $idempresa = $sucursal->idempresa;
+        } else {
+            $this->validate($request, [
+                'idempresa' => 'required|integer|exists:empresas,id',
+            ]);
+        }
+
+        $ultimoCodigo = DB::table('sucursales')
+            ->where('idempresa', $idempresa)
+            ->max('codigoSucursal');
+
+        return response()->json([
+            'ultimoCodigo' => $ultimoCodigo === null ? -1 : (int) $ultimoCodigo,
+        ]);
     }
 
-   
     public function store(Request $request)
     {
         if (!$request->ajax()) {
             return redirect('/');
         }
 
-        // Log de datos recibidos
-        Log::info('Datos recibidos para registrar una nueva sucursal:', $request->all());
+        $this->autorizarAdministracionSucursales();
+        $reglas = $this->reglasSucursal();
+        $reglas['direccion'] = 'nullable';
+        $reglas['correo'] = 'nullable|email';
+        $this->validate($request, $reglas);
 
-        // Obtener empresa
-        $empresa = Empresa::first();
+        return DB::transaction(function () use ($request) {
+            // Bloquear la empresa para serializar el alta de sucursales de este NIT.
+            $empresa = Empresa::where('id', $request->idempresa)->lockForUpdate()->firstOrFail();
 
-        // Crear sucursal
-        $sucursal = new Sucursales();
-        $sucursal->idempresa = $empresa->id;
-        $sucursal->nombre = $request->nombre;
-        $sucursal->direccion = $request->direccion ?? '';
-        $sucursal->correo = $request->correo ?? '';
-        $sucursal->telefono = $request->telefono;
-        $sucursal->departamento = $request->departamento;
-        $sucursal->codigoSucursal = $request->codigoSucursal;
-        $sucursal->condicion = 1;
-        $sucursal->save();
+            if ($this->codigoSucursalOcupado($empresa->id, $request->codigoSucursal)) {
+                return $this->errorCodigoSucursal();
+            }
 
-        Log::info('Nueva sucursal registrada con éxito:', ['id' => $sucursal->id]);
+            $sucursal = new Sucursales();
+            $sucursal->idempresa = $empresa->id;
+            $sucursal->nombre = $request->nombre;
+            $sucursal->direccion = $request->direccion ?? '';
+            $sucursal->correo = $request->correo ?? '';
+            $sucursal->telefono = $request->telefono;
+            $sucursal->departamento = $request->departamento;
+            $sucursal->codigoSucursal = $request->codigoSucursal;
+            $sucursal->condicion = 1;
+            $sucursal->save();
 
-        // ===============================
-        // CREAR PUNTO DE VENTA AUTOMÁTICO
-        // ===============================
-        $puntoVenta = new PuntoVenta();
-        $puntoVenta->idtipopuntoventa = 5;
-        $puntoVenta->idsucursal = $sucursal->id;
-        $puntoVenta->codigoPuntoVenta = 0;
-        $puntoVenta->nombre = 'Punto de venta ' . $sucursal->nombre;
-        $puntoVenta->descripcion = 'Punto de venta ' . $sucursal->nombre;
-        $puntoVenta->nit = $empresa->nit;
-        $puntoVenta->estado = 1;
-        $puntoVenta->save();
+            // Mantener el alta automática existente para una sucursal NUEVA.
+            // Su NIT se obtiene de la empresa seleccionada, no de Empresa::first().
+            $puntoVenta = new PuntoVenta();
+            $puntoVenta->idtipopuntoventa = 5;
+            $puntoVenta->idsucursal = $sucursal->id;
+            $puntoVenta->codigoPuntoVenta = 0;
+            $puntoVenta->nombre = 'Punto de venta ' . $sucursal->nombre;
+            $puntoVenta->descripcion = 'Punto de venta ' . $sucursal->nombre;
+            $puntoVenta->nit = $empresa->nit;
+            $puntoVenta->estado = 1;
+            $puntoVenta->save();
 
-        Log::info('Punto de venta creado automáticamente:', [
-            'id' => $puntoVenta->id,
-            'idsucursal' => $sucursal->id
-        ]);
-
-        return response()->json([
-            'message' => 'Sucursal y punto de venta creados correctamente'
-        ]);
+            return response()->json([
+                'message' => 'Sucursal y punto de venta creados correctamente',
+                'id' => $sucursal->id,
+            ]);
+        });
     }
 
-    //---------hasa qui
-    //-------actualizar datos
     public function update(Request $request)
     {
         if (!$request->ajax()) {
             return redirect('/');
         }
 
-        Log::info('Datos recibidos para actualizar sucursal:', $request->all());
+        $this->autorizarAdministracionSucursales();
 
-        try {
-            // Validar los datos antes de intentar actualizar la sucursal
-            $this->validate($request, [
-                'id' => 'required|exists:sucursales,id',
-                'idempresa' => 'required',
-                'nombre' => 'required',
-                'direccion' => 'required',
-                'correo' => 'required|email',
-                'telefono' => 'required',
-                'departamento' => 'required',
-                'codigoSucursal' => 'required',
-            ]);
+        $reglas = $this->reglasSucursal();
+        $reglas['id'] = 'required|integer|exists:sucursales,id';
+        $this->validate($request, $reglas);
 
-            // Actualizar la sucursal
-            $sucursal = Sucursales::findOrFail($request->id);
-            $sucursal->idempresa = $request->idempresa;
+        return DB::transaction(function () use ($request) {
+            $sucursal = Sucursales::where('id', $request->id)->lockForUpdate()->firstOrFail();
+            $empresa = Empresa::where('id', $request->idempresa)->lockForUpdate()->firstOrFail();
+
+            $cambioEmpresa = (int) $sucursal->idempresa !== (int) $empresa->id;
+
+            // El punto de venta conserva su ID, su sucursal y su código.
+            // La empresa de las nuevas operaciones se determina por sucursales.idempresa.
+            // El campo nit del punto de venta NO se utiliza para validar esta reasignación
+            // ni se modifica, ya que el backend obtiene las credenciales desde la sucursal.
+            if (!$cambioEmpresa && (int) $request->codigoSucursal !== (int) $sucursal->codigoSucursal) {
+                $mensaje = 'El código de una sucursal existente no se puede modificar desde la edición normal.';
+
+                return response()->json([
+                    'message' => $mensaje,
+                    'errors' => ['codigoSucursal' => [$mensaje]],
+                ], 422);
+            }
+
+            if ($this->codigoSucursalOcupado($empresa->id, $request->codigoSucursal, $sucursal->id)) {
+                return $this->errorCodigoSucursal();
+            }
+
+            $sucursal->idempresa = $empresa->id;
             $sucursal->nombre = $request->nombre;
             $sucursal->direccion = $request->direccion;
             $sucursal->correo = $request->correo;
             $sucursal->telefono = $request->telefono;
             $sucursal->departamento = $request->departamento;
             $sucursal->codigoSucursal = $request->codigoSucursal;
-            $sucursal->condicion = '1';
+            // Conservar el estado actual en lugar de reactivar una sucursal al editarla.
             $sucursal->save();
 
             return response()->json(['message' => 'Sucursal actualizada con éxito'], 200);
-        } catch (ModelNotFoundException $e) {
-            Log::error('Error al actualizar sucursal: No se encontró la sucursal con ID ' . $request->id);
-            return response()->json(['error' => 'No se encontró la sucursal con el ID proporcionado'], 404);
-        } catch (ValidationException $e) {
-            Log::error('Error de validación al actualizar sucursal:', $e->errors());
-            return response()->json(['errors' => $e->errors()], 422);
-        } catch (\Exception $e) {
-            Log::error('Error al actualizar sucursal:', ['exception' => $e->getMessage()]);
-            return response()->json(['error' => 'Error al actualizar la sucursal'], 500);
-        }
+        });
     }
     //-----------hasta aqui
     //---desactivar registro
@@ -188,6 +267,8 @@ class SucursalController extends Controller
     {
         if (!$request->ajax())
             return redirect('/');
+
+        $this->autorizarAdministracionSucursales();
         $sucursal = Sucursales::findOrFail($request->id);
         $sucursal->condicion = '0';
         $sucursal->save();
@@ -197,6 +278,8 @@ class SucursalController extends Controller
     {
         if (!$request->ajax())
             return redirect('/');
+
+        $this->autorizarAdministracionSucursales();
         $sucursal = Sucursales::findOrFail($request->id);
         $sucursal->condicion = '1';
         $sucursal->save();
@@ -241,5 +324,25 @@ class SucursalController extends Controller
         $sucursales = $query->orderBy('nombre', 'asc')->get();
     
         return ['sucursales' => $sucursales];
+    }
+    public function selectSucursalFiltro(Request $request)
+    {
+        $idempresa = $request->idempresa;
+
+        $query = Sucursales::where('condicion', 1);
+
+        // FILTRAR POR EMPRESA SI EXISTE
+        if (!empty($idempresa)) {
+            $query->where('idempresa', $idempresa);
+        }
+
+        $sucursales = $query
+            ->select('id', 'nombre')
+            ->orderBy('nombre', 'asc')
+            ->get();
+
+        return [
+            'sucursales' => $sucursales
+        ];
     }
 }

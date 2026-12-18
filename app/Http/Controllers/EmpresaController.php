@@ -154,4 +154,43 @@ class EmpresaController extends Controller
         $empresas = Empresa::select('id','nombre')->orderBy('nombre', 'asc')->get();
         return ['empresas' => $empresas];
     }
+
+    public function selectEmpresas()
+    {
+        $empresas = Empresa::select(
+            'id',
+            'razonSocial',
+            'nit',
+            'nombre'
+        )
+        ->orderBy('razonSocial', 'asc')
+        ->get();
+
+        return response()->json($empresas);
+    }
+
+    public function listarEmpresas()
+    {
+         $esControlSistema = Auth::check() &&
+            Auth::user()->usuario === 'controlsistema';
+
+        $empresas = Empresa::select(
+            'id',
+            'nombre',
+            'direccion',
+            'telefono',
+            'email',
+            'nit',
+            'licencia',
+            'razonSocial',
+            'token_siat'
+        )
+        ->orderBy('nombre', 'asc')
+        ->get();
+
+        return response()->json([
+            'empresas' => $empresas,
+            'esControlSistema' => $esControlSistema
+        ]);
+    }
 }

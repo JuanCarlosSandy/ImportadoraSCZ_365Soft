@@ -29,7 +29,7 @@
         <div class="toolbar">
           <Button :label="mostrarLabel ? 'Reset' : ''" icon="pi pi-refresh" @click="resetBusqueda"
             class="p-button-help p-button-sm btn-sm-input" />
-          <Button :label="mostrarLabel ? 'Nuevo' : ''" icon="pi pi-plus" @click="abrirModal('sucursal', 'registrar')"
+          <Button v-if="esSuperAdministrador" :label="mostrarLabel ? 'Nuevo' : ''" icon="pi pi-plus" @click="abrirModal('sucursal', 'registrar')"
             class="p-button-secondary p-button-sm btn-sm-input" />
         </div>
       </div>
@@ -39,6 +39,13 @@
           class="p-datatable-gridlines p-datatable-sm tabla-pro" :rows="5" :responsive="true">
 
           <Column field="nombre" header="Nombre sucursal"></Column>
+          <Column field="nombre_empresa" header="Empresa">
+            <template #body="slotProps">
+              <div>{{ slotProps.data.nombre_empresa }}</div>
+              <small class="p-text-secondary">NIT: {{ slotProps.data.nit_empresa }}</small>
+            </template>
+          </Column>
+          <Column v-if="mostrarLabel" field="codigoSucursal" header="Código sucursal"></Column>
 
           <!-- columnas que se ocultan en mobile -->
           <Column v-if="mostrarLabel" field="direccion" header="Dirección"></Column>
@@ -48,19 +55,19 @@
           <Column field="departamento" header="Departamento"></Column>
           <Column header="Estado">
             <template #body="slotProps">
-              <Tag :severity="slotProps.data.condicion ? 'success' : 'danger'"
-                :value="slotProps.data.condicion ? 'Activo' : 'Desactivado'" class="tag-mini" />
+              <Tag :severity="Number(slotProps.data.condicion) === 1 ? 'success' : 'danger'"
+                :value="Number(slotProps.data.condicion) === 1 ? 'Activo' : 'Desactivado'" class="tag-mini" />
             </template>
           </Column>
 
           <Column header="Acciones">
             <template #body="slotProps">
-              <!-- Botones comunes (aparecen siempre) -->
-              <Button icon="pi pi-pencil" class="p-button-warning btn-mini"
+              <!-- Administración exclusiva del superadministrador -->
+              <Button v-if="esSuperAdministrador" icon="pi pi-pencil" class="p-button-warning btn-mini"
                 @click="abrirModal('sucursal', 'actualizar', slotProps.data)" v-tooltip.top="'Editar'" />
-              <Button v-if="slotProps.data.condicion" icon="pi pi-trash" class="p-button-danger btn-mini"
+              <Button v-if="esSuperAdministrador && Number(slotProps.data.condicion) === 1" icon="pi pi-trash" class="p-button-danger btn-mini"
                 @click="desactivarSucursal(slotProps.data.id)" v-tooltip.top="'Desactivar'" />
-              <Button v-else icon="pi pi-check" class="p-button-info btn-mini"
+              <Button v-else-if="esSuperAdministrador" icon="pi pi-check" class="p-button-info btn-mini"
                 @click="activarSucursal(slotProps.data.id)" v-tooltip.top="'Activar'" />
 
               <!-- Botón adicional SOLO visible en móvil -->
@@ -69,7 +76,7 @@
             </template>
           </Column>
         </DataTable>
-        <Paginator :rows="10" :totalRecords="pagination.total" @page="onPageChange($event)"></Paginator>
+        <Paginator :rows="pagination.per_page || 6" :first="Math.max(0, pagination.current_page - 1) * (pagination.per_page || 6)" :totalRecords="pagination.total" @page="onPageChange($event)"></Paginator>
       </div>
     </Panel>
 
@@ -84,6 +91,21 @@
 
       <form @submit.prevent="enviarFormulario" class="dialog-body">
         <div class="p-fluid p-formgrid p-grid">
+          <div class="p-field p-col-12">
+            <label for="idempresa" class="required-field">
+              <span class="required-icon">*</span>
+              Empresa / NIT
+            </label>
+            <Dropdown inputId="idempresa" v-model="datosFormulario.idempresa" :options="opcionesEmpresa"
+              optionLabel="etiqueta" optionValue="id" placeholder="Seleccione una empresa"
+              :class="{ 'p-invalid': errores.idempresa }" @change="cambiarEmpresaFormulario"
+              class="dropdown-full" :disabled="!esSuperAdministrador" />
+            <small v-if="errores.idempresa" class="p-error">{{ errores.idempresa }}</small>
+            <small v-if="cambioEmpresa" class="aviso-multiempresa">
+              Se conservarán los puntos de venta existentes. Verifique el código de sucursal y la configuración fiscal del nuevo NIT.
+            </small>
+          </div>
+
           <div class="p-field p-col-12 p-md-12">
             <label for="nombre" class="required-field">
               <span class="required-icon">*</span>
@@ -136,10 +158,21 @@
           </div>
         </div>
 
-        <div class="codigo-sucursal" v-if="tipoAccion === 1 || tipoAccion === 2">
-          <i class="pi pi-qrcode"></i>
-          <strong>Código de Sucursal:</strong>
-          <span>{{ tipoAccion === 1 ? codigoSucursal : datosFormulario.codigoSucursal }}</span>
+        <div class="p-fluid p-formgrid p-grid">
+          <div class="p-field p-col-12">
+            <label for="codigoSucursal" class="required-field">
+              <span class="required-icon">*</span>
+              Código de sucursal SIAT
+            </label>
+            <InputNumber inputId="codigoSucursal" v-model="datosFormulario.codigoSucursal" :min="0"
+              :useGrouping="false" :maxFractionDigits="0" :class="{ 'p-invalid': errores.codigoSucursal }"
+              :disabled="!datosFormulario.idempresa || (tipoAccion === 2 && !cambioEmpresa)"
+              @input="validarCampo('codigoSucursal')" class="input-number-full" />
+            <small v-if="errores.codigoSucursal" class="p-error">{{ errores.codigoSucursal }}</small>
+            <small v-if="tipoAccion === 1 || cambioEmpresa" class="aviso-multiempresa">
+              Ingrese el código habilitado para el NIT seleccionado. No se asigna un código automáticamente.
+            </small>
+          </div>
         </div>
       </form>
 
@@ -159,6 +192,13 @@
       :draggable="false" :dismissableMask="true"
       :containerStyle="{ width: '90vw', maxWidth: '420px', borderRadius: '12px' }">
       <div class="dialog-detalle">
+        <div class="detalle-item">
+          <i class="pi pi-building icono"></i>
+          <div>
+            <label>Empresa / NIT</label>
+            <p>{{ sucursalSeleccionada.nombre_empresa || '—' }} ({{ sucursalSeleccionada.nit_empresa || '—' }})</p>
+          </div>
+        </div>
         <div class="detalle-item">
           <i class="pi pi-map-marker icono"></i>
           <div>
@@ -234,7 +274,12 @@ export default {
       mostrarLabel: true,
       isLoading: false,
       // criterioOptions eliminado
+      esSuperAdministrador: false,
+      empresaOriginal: null,
+      codigoSucursalOriginal: null,
       datosFormulario: {
+        idempresa: null,
+        codigoSucursal: null,
         nombre: "",
         direccion: "",
         correo: "",
@@ -243,7 +288,6 @@ export default {
       },
       errores: {},
 
-      codigoSucursal: 1,
       arraySucursal: [],
       arrayDepartamentos: [
         "Beni",
@@ -275,6 +319,16 @@ export default {
     };
   },
   computed: {
+    opcionesEmpresa() {
+      return this.arrayEmpresa.map((empresa) => ({
+        id: Number(empresa.id),
+        etiqueta: empresa.nombre + " | NIT: " + empresa.nit,
+      }));
+    },
+    cambioEmpresa() {
+      return this.tipoAccion === 2 && this.datosFormulario.idempresa !== null &&
+        Number(this.datosFormulario.idempresa) !== Number(this.empresaOriginal);
+    },
     isActived: function () {
       return this.pagination.current_page;
     },
@@ -347,44 +401,111 @@ export default {
     handleResize() {
       this.mostrarLabel = window.innerWidth > 768; // cambia según breakpoint deseado
     },
+    errorCampoMultiempresa(campo) {
+      if (campo === "idempresa") {
+        const id = Number(this.datosFormulario.idempresa);
+        if (!this.opcionesEmpresa.some((empresa) => empresa.id === id)) {
+          return "Seleccione una empresa válida.";
+        }
+        return null;
+      }
+
+      const codigo = this.datosFormulario.codigoSucursal;
+      if (codigo === null || codigo === "" || codigo === undefined ||
+          !Number.isInteger(Number(codigo)) || Number(codigo) < 0) {
+        return "Ingrese un código de sucursal entero y mayor o igual a cero.";
+      }
+      return null;
+    },
+    cambiarEmpresaFormulario() {
+      this.datosFormulario.codigoSucursal = this.tipoAccion === 2 && !this.cambioEmpresa
+        ? this.codigoSucursalOriginal : null;
+      this.$set(this.errores, "idempresa", this.errorCampoMultiempresa("idempresa"));
+      this.$set(this.errores, "codigoSucursal", null);
+    },
     async validarCampo(campo) {
+      if (campo === "idempresa" || campo === "codigoSucursal") {
+        this.$set(this.errores, campo, this.errorCampoMultiempresa(campo));
+        return;
+      }
       try {
         await esquemaSucursal.validateAt(campo, this.datosFormulario);
-        this.errores[campo] = null;
+        this.$set(this.errores, campo, null);
       } catch (error) {
-        this.errores[campo] = error.message;
+        this.$set(this.errores, campo, error.message);
       }
     },
     async enviarFormulario() {
-      await esquemaSucursal
-        .validate(this.datosFormulario, { abortEarly: false })
-        .then(() => {
-          if (this.tipoAccion == 2) {
-            this.actualizarSucursal(this.datosFormulario);
-          } else {
-            this.datosFormulario.codigoSucursal = this.codigoSucursal;
-            this.registrarSucursal(this.datosFormulario);
-          }
-        })
-        .catch((error) => {
-          const erroresValidacion = {};
-          error.inner.forEach((e) => {
-            erroresValidacion[e.path] = e.message;
-          });
+      if (!this.esSuperAdministrador || this.isLoading) return;
 
-          this.errores = erroresValidacion;
+      const erroresValidacion = {};
+      try {
+        await esquemaSucursal.validate(this.datosFormulario, { abortEarly: false });
+      } catch (error) {
+        const errores = error.inner && error.inner.length ? error.inner : [error];
+        if (!errores.some((e) => e.path)) {
+          this.toastError("No se pudieron validar los datos de la sucursal.");
+          return;
+        }
+        errores.forEach((e) => {
+          if (e.path) erroresValidacion[e.path] = e.message;
         });
+      }
+
+      ["idempresa", "codigoSucursal"].forEach((campo) => {
+        const mensaje = this.errorCampoMultiempresa(campo);
+        if (mensaje) erroresValidacion[campo] = mensaje;
+      });
+      this.errores = erroresValidacion;
+      if (Object.keys(erroresValidacion).length) return;
+
+      if (this.tipoAccion === 2 && this.cambioEmpresa) {
+        const resultado = await swal({
+          title: "¿Cambiar la empresa de esta sucursal?",
+          text: "Los puntos de venta y los almacenes conservarán su asociación. Las nuevas ventas utilizarán la empresa seleccionada, según la lógica de facturación del sistema. Confirme que el código fiscal sea correcto.",
+          type: "warning",
+          showCancelButton: true,
+          confirmButtonText: "Continuar",
+          cancelButtonText: "Cancelar",
+        });
+        if (!resultado.value) return;
+      }
+
+      if (this.tipoAccion === 2) {
+        await this.actualizarSucursal(this.datosFormulario);
+      } else if (this.tipoAccion === 1) {
+        await this.registrarSucursal(this.datosFormulario);
+      }
+    },
+    mostrarErrorGuardado(error, mensajeAlternativo) {
+      const datos = error.response && error.response.data;
+      if (datos && datos.errors) {
+        Object.keys(datos.errors).forEach((campo) => {
+          const valor = datos.errors[campo];
+          this.$set(this.errores, campo, Array.isArray(valor) ? valor[0] : valor);
+        });
+      }
+      // Nunca mostrar detalles internos de excepciones del servidor.
+      const estado = error.response && error.response.status;
+      if (datos && datos.errors && estado === 422) {
+        const campos = Object.keys(datos.errors);
+        const primerError = campos.length > 0 ? datos.errors[campos[0]] : null;
+        this.toastError((Array.isArray(primerError) ? primerError[0] : primerError) || mensajeAlternativo);
+      } else {
+        this.toastError(estado === 403 ? "No tiene permiso para administrar sucursales." : mensajeAlternativo);
+      }
     },
 
     async listarSucursal(page, buscar) {
       let me = this;
       try {
         this.isLoading = true; // Activar loading
-        const url = `/sucursal?page=${page}&buscar=${buscar}`;
-        const response = await axios.get(url);
+        const response = await axios.get("/sucursal", { params: { page, buscar } });
         const respuesta = response.data;
         me.arraySucursal = respuesta.sucursales.data;
         me.pagination = respuesta.pagination;
+        me.arrayEmpresa = respuesta.empresas || [];
+        me.esSuperAdministrador = respuesta.esSuperAdministrador === true;
       } catch (error) {
         console.error("Error al listar sucursales:", error);
         me.toastError("No se pudieron cargar las sucursales");
@@ -408,22 +529,8 @@ export default {
       me.listarSucursal(page, buscar);
     },
 
-    async obtenerUltimoCodigoSucursal() {
-      try {
-        this.isLoading = true; // Activar loading
-        const response = await axios.get(
-          "/ruta-api-para-obtener-ultimo-codigo-sucursal"
-        );
-        const ultimoCodigo = response.data.ultimoCodigo;
-        this.codigoSucursal = ultimoCodigo + 1;
-      } catch (error) {
-        console.error("Error al obtener el último código de sucursal:", error);
-        this.toastError("No se pudo obtener el código de sucursal");
-      } finally {
-        setTimeout(() => {
-          this.isLoading = false; // Desactivar loading
-        }, 500);
-      }
+    onPageChange(event) {
+      this.listarSucursal(event.page + 1, this.buscar);
     },
 
     async registrarSucursal(datos) {
@@ -432,10 +539,10 @@ export default {
         await axios.post("/sucursal/registrar", datos);
         this.toastSuccess("Sucursal Registrada");
         this.cerrarModal();
-        await this.listarSucursal(1, "", "nombre");
+        await this.listarSucursal(1, this.buscar);
       } catch (error) {
-        console.error("Error al registrar:", error);
-        this.toastError("No se pudo registrar la sucursal");
+        console.error("Error al registrar sucursal:", error.response && error.response.status);
+        this.mostrarErrorGuardado(error, "No se pudo registrar la sucursal");
       } finally {
         this.isLoading = false; // Desactivar loading
       }
@@ -450,8 +557,8 @@ export default {
         this.cerrarModal();
         await this.listarSucursal(1, this.buscar);
       } catch (error) {
-        console.error("Error al actualizar:", error);
-        this.toastError("No se pudo actualizar la sucursal");
+        console.error("Error al actualizar sucursal:", error.response && error.response.status);
+        this.mostrarErrorGuardado(error, "No se pudo actualizar la sucursal");
       } finally {
         this.isLoading = false; // Desactivar loading
       }
@@ -522,13 +629,19 @@ export default {
       this.errores = {};
     },
     abrirModal(modelo, accion, data = []) {
+      if (!this.esSuperAdministrador) return;
+      this.errores = {};
       switch (modelo) {
         case "sucursal": {
           switch (accion) {
             case "registrar": {
               this.modal = 1;
               this.tituloModal = "REGISTRAR SUCURSAL";
+              this.empresaOriginal = null;
+              this.codigoSucursalOriginal = null;
               (this.datosFormulario = {
+                idempresa: null,
+                codigoSucursal: null,
                 nombre: "",
                 direccion: "",
                 correo: "",
@@ -536,23 +649,23 @@ export default {
                 departamento: "",
               }),
                 (this.tipoAccion = 1);
-              this.obtenerUltimoCodigoSucursal();
-
               break;
             }
             case "actualizar": {
               this.modal = 1;
               this.tituloModal = "ACTUALIZAR SUCURSAL";
               this.tipoAccion = 2;
+              this.empresaOriginal = Number(data["idempresa"]);
+              this.codigoSucursalOriginal = Number(data["codigoSucursal"]);
               this.datosFormulario = {
                 id: data["id"],
-                idempresa: data["idempresa"],
+                idempresa: this.empresaOriginal,
                 nombre: data["nombre"],
                 direccion: data["direccion"],
                 correo: data["correo"],
                 telefono: data["telefono"],
                 departamento: data["departamento"],
-                codigoSucursal: data["codigoSucursal"],
+                codigoSucursal: this.codigoSucursalOriginal,
               };
               break;
             }
@@ -577,13 +690,21 @@ export default {
     }
   },
 
-  beforeUnmount() {
+  beforeDestroy() {
     window.removeEventListener("resize", this.handleResize);
+    if (this.searchTimeout) clearTimeout(this.searchTimeout);
   },
 };
 </script>
 
 <style scoped>
+.aviso-multiempresa {
+  display: block;
+  margin-top: 5px;
+  color: #6b7280;
+  font-size: 0.82rem;
+}
+
 .required-field {
   display: block;
   font-size: 0.85rem;

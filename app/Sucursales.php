@@ -11,7 +11,7 @@ class Sucursales extends Model
         'idempresa','nombre','codigoSucursal','direccion','correo','telefono','departamento','condicion'
     ];
     public function empresa(){
-        return $this->belongsTo('App\Empresa');
+        return $this->belongsTo(Empresa::class, 'idempresa');
     }
 
     public function empresas()

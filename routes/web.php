@@ -1107,6 +1107,10 @@ Route::group(["middleware" => ["auth"]], function () {
             '/inventariohistorico/movimientos',
             'InventarioController@listarMovimientosHistoricos'
         );
+
+        Route::get('/empresa/selectEmpresas', 'EmpresaController@selectEmpresas');
+        Route::get('/empresa/listar', 'EmpresaController@listarEmpresas');
+        Route::get('/sucursal/selectSucursalFiltro', 'SucursalController@selectSucursalFiltro');
     });
 
     //RUTA PARA RECUPERAR LA SESSION CON EL ID DE LA PERSONA LOGUEADA
