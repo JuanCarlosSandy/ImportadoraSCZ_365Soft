@@ -2793,7 +2793,7 @@ class VentaController extends Controller
 
 
 
-   public function verificarComunicacion()
+    public function verificarComunicacion()
     {
         require "SiatController.php";
 
@@ -2848,7 +2848,7 @@ class VentaController extends Controller
     }
 
 
-public function cuis()
+    public function cuis()
     {
         $user = Auth::user();
 
@@ -2896,7 +2896,7 @@ public function cuis()
         echo json_encode($res, JSON_UNESCAPED_UNICODE);
     }
 
-       public function nuevoCufd()
+    public function nuevoCufd()
     {
         $user = Auth::user();
 
@@ -3079,50 +3079,14 @@ public function cuis()
     }
 
 
-    public function sincronizarActividades()
+    public function sincronizarActividades(\Illuminate\Http\Request $request)
     {
-        $user = Auth::user();
+        $empresa = \App\Services\CategoriaSiatCatalogo::empresaSolicitada($request);
 
-        $codigoPuntoVenta = '';
-
-        if (!empty($user->idpuntoventa)) {
-
-            $puntoVenta = PuntoVenta::find($user->idpuntoventa);
-
-            if ($puntoVenta) {
-                $codigoPuntoVenta = $puntoVenta->codigoPuntoVenta;
-            }
-        }
-
-        $puntoVenta = $codigoPuntoVenta;
-
-        // sucursal
-        $sucursal = $user->sucursal;
-
-        // empresa
-        $empresa = $sucursal->empresas;
-
-        // datos empresa
-        $codnit = $empresa->nit;
-        $token = $empresa->token_siat;
-
-        // datos sucursal
-        $codSucursal = $sucursal->codigoSucursal;
-
-        require 'SiatController.php';
-
-        $siat = new SiatController();
-
-        $res = $siat->sincronizarActividades(
-            $puntoVenta,
-            $codSucursal,
-            $codnit,
-            $token
+        return response()->json(
+            \App\Services\CategoriaSiatCatalogo::actividades($empresa)
         );
-
-        echo json_encode($res, JSON_UNESCAPED_UNICODE);
     }
-
 
     public function sincronizarParametricaTiposFactura()
     {
@@ -3168,7 +3132,7 @@ public function cuis()
         echo json_encode($res, JSON_UNESCAPED_UNICODE);
     }
 
-   public function sincronizarParametricaMotivoAnulacion()
+    public function sincronizarParametricaMotivoAnulacion()
     {
         $user = Auth::user();
 
@@ -3212,7 +3176,7 @@ public function cuis()
         echo json_encode($res, JSON_UNESCAPED_UNICODE);
     }
 
-   public function sincronizarParametricaEventosSignificativos()
+    public function sincronizarParametricaEventosSignificativos()
     {
         $user = Auth::user();
 
@@ -3258,7 +3222,7 @@ public function cuis()
 
 
 
-   public function sincronizarParametricaUnidadMedida()
+    public function sincronizarParametricaUnidadMedida()
     {
         $user = Auth::user();
 
@@ -5720,50 +5684,14 @@ public function cuis()
         ], 200);
     }
 
-   public function sincronizarListaProductosServicios()
+    public function sincronizarListaProductosServicios(\Illuminate\Http\Request $request)
     {
-        $user = Auth::user();
+        $empresa = \App\Services\CategoriaSiatCatalogo::empresaSolicitada($request);
 
-        $codigoPuntoVenta = '';
-
-        if (!empty($user->idpuntoventa)) {
-
-            $puntoVenta = PuntoVenta::find($user->idpuntoventa);
-
-            if ($puntoVenta) {
-                $codigoPuntoVenta = $puntoVenta->codigoPuntoVenta;
-            }
-        }
-
-        $puntoVenta = $codigoPuntoVenta;
-
-        // sucursal
-        $sucursal = $user->sucursal;
-
-        // empresa
-        $empresa = $sucursal->empresas;
-
-        // datos empresa
-        $codnit = $empresa->nit;
-        $token = $empresa->token_siat;
-
-        // datos sucursal
-        $codSucursal = $sucursal->codigoSucursal;
-
-        require 'SiatController.php';
-
-        $siat = new SiatController();
-
-        $res = $siat->sincronizarListaProductosServicios(
-            $puntoVenta,
-            $codSucursal,
-            $codnit,
-            $token
+        return response()->json(
+            \App\Services\CategoriaSiatCatalogo::productos($empresa)
         );
-
-        echo json_encode($res, JSON_UNESCAPED_UNICODE);
     }
-
     public function obtenerVenta($idventa)
     {
         $usuario = \Auth::user();

@@ -8,7 +8,12 @@ class Categoria extends Model
 {
     //protected $table = 'categorias';
     //protected $primaryKey = 'id';
-    protected $fillable = ['nombre','descripcion','codigoProductoSin','condicion','tipo_categoria'];
+    protected $fillable = ['nombre','descripcion','codigoProductoSin','actividadEconomica','condicion','tipo_categoria'];
+
+    public function configuracionesSiat()
+    {
+        return $this->hasMany(CategoriaEmpresaSiat::class, 'idcategoria');
+    }
 
     public function articulos()
     {

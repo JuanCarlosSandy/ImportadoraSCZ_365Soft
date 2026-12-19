@@ -21,6 +21,34 @@ use App\Precio;
 
 class ArticuloController extends Controller
 {
+    private function columnasSiatArticuloVenta($empresa)
+    {
+        // Solo el NIT original puede recurrir a sus propios campos históricos si no
+        // hay una fila en la tabla nueva (compatibilidad con importaciones antiguas).
+        if ((string) $empresa->nit === \App\Services\CategoriaSiatCatalogo::NIT_ORIGINAL) {
+            return [
+                DB::raw('COALESCE(ces.codigoProductoSin, categorias.codigoProductoSin) as codigoProductoSin'),
+                DB::raw('COALESCE(ces.actividadEconomica, categorias.actividadEconomica) as actividadEconomica'),
+            ];
+        }
+
+        return [
+            'ces.codigoProductoSin as codigoProductoSin',
+            'ces.actividadEconomica as actividadEconomica',
+        ];
+    }
+
+    private function anotarConfiguracionSiatArticulo($articulo)
+    {
+        $actividad = trim((string) $articulo->actividadEconomica);
+        $producto = trim((string) $articulo->codigoProductoSin);
+
+        $articulo->siat_configurado =
+            preg_match('/^[0-9]{1,32}$/', $actividad) &&
+            preg_match('/^[0-9]{1,32}$/', $producto) &&
+            ltrim($actividad, '0') !== '' &&
+            ltrim($producto, '0') !== '';
+    }
     public function index(Request $request)
     {
         if (!$request->ajax())
@@ -415,16 +443,17 @@ class ArticuloController extends Controller
 
     public function listarArticuloVenta(Request $request)
     {
-        if (!$request->ajax()) {
+        if (!$request->ajax())
             return redirect('/');
-        }
 
+        $empresa = \App\Services\CategoriaSiatCatalogo::empresaUsuario();
+        $idempresa = $empresa->id;
+        $columnasSiat = $this->columnasSiatArticuloVenta($empresa);
         $buscar = $request->buscar;
         $idAlmacen = $request->idAlmacen;
 
-        if (empty($buscar)) {
+        if (empty($buscar))
             return ['articulos' => []];
-        }
 
         $palabrasBuscar = array_filter(explode(" ", $buscar));
 
@@ -437,15 +466,20 @@ class ArticuloController extends Controller
             ->leftJoin('proveedores', 'articulos.idproveedor', '=', 'proveedores.id')
             ->leftJoin('personas', 'proveedores.id', '=', 'personas.id')
             ->leftJoin('categorias', 'articulos.idcategoria', '=', 'categorias.id')
+            ->leftJoin('categoria_empresa_siat as ces', function ($join) use ($idempresa) {
+                $join->on('ces.idcategoria', '=', 'categorias.id')
+                    ->where('ces.idempresa', '=', $idempresa);
+            })
             ->leftJoin('medidas', 'articulos.idmedida', '=', 'medidas.id')
             ->select(
                 'articulos.id',
+                'articulos.idcategoria',
                 'articulos.codigo',
                 'articulos.nombre',
                 'articulos.precio_venta',
-                'articulos.precio_uno',      // Precio Unidad
-                'articulos.precio_dos',      // Precio Docena
-                'articulos.precio_tres',     // Precio Caja 
+                'articulos.precio_uno',
+                'articulos.precio_dos',
+                'articulos.precio_tres',
                 'articulos.precio_cuatro',
                 'articulos.unidad_envase',
                 'articulos.stock',
@@ -458,14 +492,13 @@ class ArticuloController extends Controller
                 DB::raw('IFNULL(SUM(inventarios.saldo_stock), 0) as saldo_stock'),
                 'personas.nombre as contacto',
                 'categorias.nombre as nombre_categoria',
-                'categorias.codigoProductoSin',
-                'categorias.actividadEconomica',
+                $columnasSiat[0],
+                $columnasSiat[1],
                 'medidas.descripcion_medida as medida',
                 'medidas.codigoClasificador as codigoClasificador'
             )
             ->where('articulos.condicion', '=', 1);
 
-        // Lógica de búsqueda
         if (!empty($palabrasBuscar)) {
             $articulos->where(function ($query) use ($palabrasBuscar, $buscar) {
                 foreach ($palabrasBuscar as $palabra) {
@@ -480,6 +513,7 @@ class ArticuloController extends Controller
 
         $articulos->groupBy(
             'articulos.id',
+            'articulos.idcategoria',
             'articulos.codigo',
             'articulos.nombre',
             'articulos.nombre_generico',
@@ -498,6 +532,8 @@ class ArticuloController extends Controller
             'almacens.nombre_almacen',
             'personas.nombre',
             'categorias.nombre',
+            'ces.codigoProductoSin',
+            'ces.actividadEconomica',
             'categorias.codigoProductoSin',
             'categorias.actividadEconomica',
             'medidas.descripcion_medida',
@@ -505,16 +541,20 @@ class ArticuloController extends Controller
         );
 
         $articulos->orderByRaw("
-            CASE
-                WHEN articulos.nombre LIKE ? THEN 1
-                WHEN articulos.codigo LIKE ? THEN 1
-                ELSE 3
-            END
-        ", ["{$buscar}%", "{$buscar}%"]);
+        CASE
+            WHEN articulos.nombre LIKE ? THEN 1
+            WHEN articulos.codigo LIKE ? THEN 1
+            ELSE 3
+        END
+    ", ["{$buscar}%", "{$buscar}%"]);
 
-        $articulos->orderBy('articulos.nombre', 'asc');
+        $articulos = $articulos->orderBy('articulos.nombre', 'asc')->get();
 
-        return ['articulos' => $articulos->get()];
+        foreach ($articulos as $art) {
+            $this->anotarConfiguracionSiatArticulo($art);
+        }
+
+        return ['articulos' => $articulos];
     }
 
     public function descargarExcel(Request $request)
@@ -690,15 +730,21 @@ class ArticuloController extends Controller
         if (!$request->ajax())
             return redirect('/');
 
+        $empresa = \App\Services\CategoriaSiatCatalogo::empresaUsuario();
+        $idempresa = $empresa->id;
+        $columnasSiat = $this->columnasSiatArticuloVenta($empresa);
         $filtro = trim($request->filtro);
         $idAlmacen = $request->idalmacen;
 
-        // 🔹 Obtener configuración
         $config = DB::table('configuracion_trabajos')->first();
         $permitir_ofertas = $config->permitir_ofertas ?? 0;
 
         $articulos = Articulo::join('medidas', 'articulos.idmedida', '=', 'medidas.id')
             ->join('categorias', 'articulos.idcategoria', '=', 'categorias.id')
+            ->leftJoin('categoria_empresa_siat as ces', function ($join) use ($idempresa) {
+                $join->on('ces.idcategoria', '=', 'categorias.id')
+                    ->where('ces.idempresa', '=', $idempresa);
+            })
             ->join('proveedores', 'articulos.idproveedor', '=', 'proveedores.id')
             ->join('personas', 'proveedores.id', '=', 'personas.id')
             ->leftJoin('inventarios', function ($join) use ($idAlmacen) {
@@ -707,6 +753,7 @@ class ArticuloController extends Controller
             })
             ->select(
                 'articulos.id',
+                'articulos.idcategoria',
                 'articulos.nombre',
                 'articulos.codigo',
                 'articulos.codigo_alfanumerico',
@@ -722,9 +769,9 @@ class ArticuloController extends Controller
                 'categorias.nombre as nombre_categoria',
                 'medidas.descripcion_medida as medida',
                 'medidas.codigoClasificador as codigoClasificador',
-                'categorias.codigoProductoSin',
-                'categorias.actividadEconomica',
-                'unidad_envase',
+                $columnasSiat[0],
+                $columnasSiat[1],
+                'articulos.unidad_envase',
                 'articulos.descripcion_fabrica',
                 'personas.nombre as nombre_proveedor',
                 'articulos.descuento',
@@ -746,6 +793,7 @@ class ArticuloController extends Controller
             })
             ->groupBy(
                 'articulos.id',
+                'articulos.idcategoria',
                 'articulos.nombre',
                 'articulos.codigo',
                 'articulos.codigo_alfanumerico',
@@ -761,9 +809,11 @@ class ArticuloController extends Controller
                 'categorias.nombre',
                 'medidas.descripcion_medida',
                 'medidas.codigoClasificador',
+                'ces.codigoProductoSin',
+                'ces.actividadEconomica',
                 'categorias.codigoProductoSin',
                 'categorias.actividadEconomica',
-                'unidad_envase',
+                'articulos.unidad_envase',
                 'articulos.descripcion_fabrica',
                 'personas.nombre',
                 'articulos.descuento',
@@ -780,15 +830,16 @@ class ArticuloController extends Controller
             ->take(10)
             ->get();
 
-        // 🔹 Aplicar regla: si NO se permite ofertas, descuento = "0.00"
-        if ($permitir_ofertas == 0) {
-            foreach ($articulos as $art) {
+        foreach ($articulos as $art) {
+            if ($permitir_ofertas == 0) {
                 $art->descuento = "0.00";
             }
+            $this->anotarConfiguracionSiatArticulo($art);
         }
 
         return ['articulos' => $articulos];
     }
+
 
     public function store(Request $request)
     {
@@ -1163,10 +1214,12 @@ class ArticuloController extends Controller
 
         $plan = [];
         foreach ($cambios as $fila) {
-            if (!is_array($fila) || !isset($fila['id'], $fila['campos'], $fila['anteriores']) ||
+            if (
+                !is_array($fila) || !isset($fila['id'], $fila['campos'], $fila['anteriores']) ||
                 !is_scalar($fila['id']) || is_bool($fila['id']) || !ctype_digit((string) $fila['id']) ||
                 (int) $fila['id'] <= 0 || !is_array($fila['campos']) ||
-                !is_array($fila['anteriores']) || empty($fila['campos'])) {
+                !is_array($fila['anteriores']) || empty($fila['campos'])
+            ) {
                 return response()->json(['status' => 'error', 'mensaje' => 'Datos de actualización inválidos.'], 422);
             }
 
@@ -1177,19 +1230,24 @@ class ArticuloController extends Controller
 
             $campos = $fila['campos'];
             $anteriores = $fila['anteriores'];
-            if (array_diff(array_keys($campos), $permitidos) ||
+            if (
+                array_diff(array_keys($campos), $permitidos) ||
                 array_diff(array_keys($campos), array_keys($anteriores)) ||
-                array_diff(array_keys($anteriores), array_keys($campos))) {
+                array_diff(array_keys($anteriores), array_keys($campos))
+            ) {
                 return response()->json(['status' => 'error', 'mensaje' => 'Se recibió un campo no permitido o incompleto.'], 422);
             }
 
             foreach ($campos as $campo => $valor) {
                 // Decimales no negativos con un máximo de dos decimales.
-                if (!is_scalar($valor) || is_bool($valor) ||
+                if (
+                    !is_scalar($valor) || is_bool($valor) ||
                     !preg_match('/^\d{1,8}(?:\.\d{1,2})?$/D', (string) $valor) ||
-                    (float) $valor > 99999999.99) {
+                    (float) $valor > 99999999.99
+                ) {
                     return response()->json([
-                        'status' => 'error', 'mensaje' => 'Importe inválido en el producto ID ' . $id . ', campo ' . $campo . '.'
+                        'status' => 'error',
+                        'mensaje' => 'Importe inválido en el producto ID ' . $id . ', campo ' . $campo . '.'
                     ], 422);
                 }
                 $original = $anteriores[$campo];
@@ -1410,9 +1468,9 @@ class ArticuloController extends Controller
             'codigo',
             'nombre'
         )
-        ->where('condicion', 1)
-        ->orderBy('nombre')
-        ->get();
+            ->where('condicion', 1)
+            ->orderBy('nombre')
+            ->get();
 
         return [
             'articulos' => $articulos

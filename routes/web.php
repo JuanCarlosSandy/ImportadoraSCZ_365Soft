@@ -37,6 +37,7 @@ Route::group(["middleware" => ["auth"]], function () {
         );
         Route::get('/categoria/consultaProductosServicios', 'VentaController@sincronizarListaProductosServicios');
         Route::get('/categoria/consultaActividadEconomica', 'VentaController@sincronizarActividades');
+        Route::post('/categoria/copiarConfiguracionSiat', 'CategoriaController@copiarConfiguracionSiat');
 
         Route::get("/articulo", "ArticuloController@index");
         Route::get("/articulonewindex", "ArticuloController@index2");

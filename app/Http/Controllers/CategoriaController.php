@@ -3,18 +3,235 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
-//use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\DB;
+use App\CategoriaEmpresaSiat;
+use App\Empresa;
+use App\Services\CategoriaSiatCatalogo;
 use App\Categoria;
 use App\Exports\LineaExport;
-use App\Imports\LineaImport;
 use Maatwebsite\Excel\Facades\Excel;
 use Carbon\Carbon; // Agrega la clase Carbon para manejar fechas
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 
 class CategoriaController extends Controller
 {
+    /**
+     * Guardar únicamente una homologación validada para la empresa seleccionada.
+     * Los campos originales de categorias se mantienen sincronizados SOLO para el NIT anterior.
+     */
+    private function configuracionSolicitada(Request $request, Empresa $empresa)
+    {
+        $actividad = trim((string) $request->actividadEconomica);
+        $producto = trim((string) $request->codigoProductoSin);
+
+        // Compatibilidad con otras vistas que crean categorías solo por nombre.
+        if ($actividad === '' && $producto === '') {
+            return null;
+        }
+
+        if (!preg_match('/^[0-9]{1,32}$/', $actividad) ||
+            !preg_match('/^[0-9]{1,32}$/', $producto) ||
+            ltrim($actividad, '0') === '' || ltrim($producto, '0') === '') {
+            abort(422, 'Ingrese una actividad y un código de producto SIN válidos.');
+        }
+
+        CategoriaSiatCatalogo::validarPar($empresa, $actividad, $producto);
+
+        return ['actividadEconomica' => $actividad, 'codigoProductoSin' => $producto];
+    }
+
+    private function guardarConfiguracion(Categoria $categoria, Empresa $empresa, $configuracion)
+    {
+        if (!$configuracion) return;
+
+        CategoriaEmpresaSiat::updateOrCreate(
+            ['idcategoria' => $categoria->id, 'idempresa' => $empresa->id],
+            $configuracion
+        );
+
+        if ((string) $empresa->nit === CategoriaSiatCatalogo::NIT_ORIGINAL) {
+            $categoria->actividadEconomica = $configuracion['actividadEconomica'];
+            $categoria->codigoProductoSin = $configuracion['codigoProductoSin'];
+            $categoria->save();
+        }
+    }
+
+    private function crearCategoria(Request $request, $tipo)
+    {
+        CategoriaSiatCatalogo::autorizarConfiguracion();
+        $empresa = CategoriaSiatCatalogo::empresaSolicitada($request);
+        $this->validate($request, ['nombre' => 'required|string|max:255']);
+
+        $nombre = Str::upper(Str::ascii($request->nombre));
+
+        $existente = Categoria::all()->first(function ($item) use ($nombre) {
+            return Str::upper(Str::ascii($item->nombre)) === $nombre;
+        });
+
+        // Conservar la respuesta original cuando ya existe una categoría con ese nombre.
+        // No sobrescribir su homologación sin una edición explícita.
+        if ($existente) {
+            $existente->ya_existia = true;
+            return response()->json($existente);
+        }
+
+        $configuracion = $this->configuracionSolicitada($request, $empresa);
+
+        return DB::transaction(function () use ($request, $tipo, $empresa, $configuracion, $nombre) {
+            Empresa::where('nit', CategoriaSiatCatalogo::NIT_ORIGINAL)->lockForUpdate()->firstOrFail();
+            Empresa::where('id', $empresa->id)->lockForUpdate()->firstOrFail();
+
+            // Serializar registros y evitar duplicados cuando se registre simultáneamente
+            // en las dos empresas; la categoría sigue siendo global.
+            $existente = Categoria::all()->first(function ($item) use ($nombre) {
+                return Str::upper(Str::ascii($item->nombre)) === $nombre;
+            });
+            if ($existente) {
+                $existente->ya_existia = true;
+                return response()->json($existente);
+            }
+
+            $categoria = new Categoria();
+            $categoria->nombre = $nombre;
+            $categoria->descripcion = $request->descripcion ?? null;
+            $categoria->tipo_categoria = $tipo;
+            $categoria->condicion = '1';
+            $categoria->save();
+
+            $this->guardarConfiguracion($categoria, $empresa, $configuracion);
+
+            return response()->json($categoria);
+        });
+    }
+
+    private function consultaCategoriasEmpresa(Empresa $empresa)
+    {
+        $idempresa = $empresa->id;
+        $categorias = Categoria::leftJoin('categoria_empresa_siat as ces', function ($join) use ($idempresa) {
+                $join->on('ces.idcategoria', '=', 'categorias.id')->where('ces.idempresa', '=', $idempresa);
+            })
+            ->select('categorias.*');
+
+        // No usar jamás códigos fiscales de otra empresa. Los códigos anteriores
+        // solo se usan como compatibilidad si la empresa ES la anterior y no hay fila.
+        if ((string) $empresa->nit === CategoriaSiatCatalogo::NIT_ORIGINAL) {
+            $categorias->addSelect(
+                DB::raw('COALESCE(ces.actividadEconomica, categorias.actividadEconomica) as siat_actividad'),
+                DB::raw('COALESCE(ces.codigoProductoSin, categorias.codigoProductoSin) as siat_producto')
+            );
+        } else {
+            $categorias->addSelect('ces.actividadEconomica as siat_actividad', 'ces.codigoProductoSin as siat_producto');
+        }
+
+        return $categorias;
+    }
+
+    private function listarPorTipo(Request $request, $tipo)
+    {
+        $empresa = CategoriaSiatCatalogo::empresaSolicitada($request);
+        $buscar = trim((string) $request->buscar);
+        $categorias = $this->consultaCategoriasEmpresa($empresa)->where('categorias.tipo_categoria', $tipo);
+
+        if ($buscar !== '') {
+            $categorias->where(function ($q) use ($buscar, $empresa) {
+                $q->where('categorias.nombre', 'like', '%' . $buscar . '%')
+                    ->orWhere('categorias.descripcion', 'like', '%' . $buscar . '%');
+                if ((string) $empresa->nit === CategoriaSiatCatalogo::NIT_ORIGINAL) {
+                    $q->orWhereRaw('COALESCE(ces.codigoProductoSin, categorias.codigoProductoSin) LIKE ?', ['%' . $buscar . '%']);
+                } else {
+                    $q->orWhere('ces.codigoProductoSin', 'like', '%' . $buscar . '%');
+                }
+            });
+        }
+
+        $datos = $categorias->orderBy('categorias.id', 'desc')->get();
+
+        // Preservar las claves usadas por vistas anteriores sin mezclar NITs.
+        foreach ($datos as $categoria) {
+            $categoria->actividadEconomica = $categoria->siat_actividad;
+            $categoria->codigoProductoSin = $categoria->siat_producto;
+        }
+
+        return [
+            'categorias' => $datos,
+            'idrol' => auth()->user()->idrol,
+            'idempresa' => $empresa->id,
+            'nit_empresa' => (string) $empresa->nit,
+            'empresas' => CategoriaSiatCatalogo::listaEmpresas(),
+        ];
+    }
+
+    public function copiarConfiguracionSiat(Request $request)
+    {
+        if (!$request->ajax()) return redirect('/');
+        if (!auth()->user() || (int) auth()->user()->idrol !== 4) {
+            abort(403, 'Solo el superadministrador puede copiar homologaciones.');
+        }
+
+        $destino = CategoriaSiatCatalogo::empresaSolicitada($request);
+        $origen = Empresa::where('nit', CategoriaSiatCatalogo::NIT_ORIGINAL)->firstOrFail();
+
+        if ((int) $destino->id === (int) $origen->id) {
+            abort(422, 'Seleccione una empresa diferente de la empresa original.');
+        }
+
+        // Solo copiar si el par completo existe en el catálogo del NIT destino.
+        $validos = CategoriaSiatCatalogo::paresValidos($destino);
+
+        return DB::transaction(function () use ($origen, $destino, $validos) {
+            Empresa::where('id', $destino->id)->lockForUpdate()->firstOrFail();
+
+            $categorias = DB::table('categorias')
+                ->leftJoin('categoria_empresa_siat as src', function ($join) use ($origen) {
+                    $join->on('src.idcategoria', '=', 'categorias.id')->where('src.idempresa', '=', $origen->id);
+                })
+                ->leftJoin('categoria_empresa_siat as dst', function ($join) use ($destino) {
+                    $join->on('dst.idcategoria', '=', 'categorias.id')->where('dst.idempresa', '=', $destino->id);
+                })
+                ->where('categorias.tipo_categoria', 'M')
+                ->where('categorias.condicion', 1)
+                ->select(
+                    'categorias.id', 'dst.id as configurada',
+                    DB::raw('COALESCE(src.actividadEconomica, categorias.actividadEconomica) as actividadEconomica'),
+                    DB::raw('COALESCE(src.codigoProductoSin, categorias.codigoProductoSin) as codigoProductoSin')
+                )->get();
+
+            $copiadas = 0;
+            $omitidas = 0;
+            $pendientes = 0;
+
+            foreach ($categorias as $categoria) {
+                if ($categoria->configurada !== null) {
+                    $omitidas++;
+                    continue;
+                }
+
+                $actividad = (string) $categoria->actividadEconomica;
+                $producto = (string) $categoria->codigoProductoSin;
+
+                if (!isset($validos[$actividad . '|' . $producto])) {
+                    $pendientes++;
+                    continue;
+                }
+
+                CategoriaEmpresaSiat::create([
+                    'idcategoria' => $categoria->id,
+                    'idempresa' => $destino->id,
+                    'actividadEconomica' => $actividad,
+                    'codigoProductoSin' => $producto,
+                ]);
+                $copiadas++;
+            }
+
+            return response()->json([
+                'copiadas' => $copiadas,
+                'ya_configuradas' => $omitidas,
+                'pendientes' => $pendientes,
+            ]);
+        });
+    }
+
     /**
      * Display a listing of the resource.
      *
@@ -22,18 +239,33 @@ class CategoriaController extends Controller
      */
     public function index(Request $request)
     {
-        if (!$request->ajax())
-            return redirect('/');
+        if (!$request->ajax()) return redirect('/');
 
-        $buscar = $request->buscar;
-        $criterio = $request->criterio;
+        $empresa = CategoriaSiatCatalogo::empresaSolicitada($request);
+        $buscar = trim((string) $request->buscar);
+        $criterio = in_array($request->criterio, ['nombre', 'descripcion', 'codigoProductoSin', 'actividadEconomica'], true)
+            ? $request->criterio : 'nombre';
 
-        if ($buscar == '') {
-            $categorias = Categoria::orderBy('id', 'desc')->paginate(10);
-        } else {
-            $categorias = Categoria::where($criterio, 'like', '%' . $buscar . '%')->orderBy('id', 'desc')->paginate(6);
+        $query = $this->consultaCategoriasEmpresa($empresa);
+
+        if ($buscar !== '') {
+            if (in_array($criterio, ['codigoProductoSin', 'actividadEconomica'], true)) {
+                if ((string) $empresa->nit === CategoriaSiatCatalogo::NIT_ORIGINAL) {
+                    $query->whereRaw('COALESCE(ces.' . $criterio . ', categorias.' . $criterio . ') LIKE ?', ['%' . $buscar . '%']);
+                } else {
+                    $query->where('ces.' . $criterio, 'like', '%' . $buscar . '%');
+                }
+            } else {
+                $query->where('categorias.' . $criterio, 'like', '%' . $buscar . '%');
+            }
         }
 
+        $categorias = $query->orderBy('categorias.id', 'desc')->paginate($buscar === '' ? 10 : 6);
+
+        foreach ($categorias->items() as $categoria) {
+            $categoria->actividadEconomica = $categoria->siat_actividad;
+            $categoria->codigoProductoSin = $categoria->siat_producto;
+        }
 
         return [
             'pagination' => [
@@ -44,40 +276,13 @@ class CategoriaController extends Controller
                 'from' => $categorias->firstItem(),
                 'to' => $categorias->lastItem(),
             ],
-            'categorias' => $categorias
+            'categorias' => $categorias,
         ];
     }
     public function index2(Request $request)
     {
-        if (!$request->ajax())
-            return redirect('/');
-
-        $buscar = $request->buscar;
-        $criterio = $request->criterio;
-
-        if ($buscar == '') {
-            $categorias = Categoria::where('tipo_categoria', 'M')
-                ->orderBy('id', 'desc');
-            ;
-        }
-        if (!empty($buscar)) {
-            $categorias = Categoria::where('tipo_categoria', 'M')
-                ->where(function ($q) use ($buscar) {
-                    $q->where('categorias.nombre', 'like', '%' . $buscar . '%')
-                        ->orWhere('categorias.descripcion', 'like', '%' . $buscar . '%')
-                        //->orWhere('categorias.codigoProductoSin', 'like', '%' . $buscar . '%')
-                        ->orderBy('id', 'desc');
-                });
-        }
-        $categorias = $categorias->get();
-        
-        $usuario = \Auth::user();
-        $idrol = $usuario ? $usuario->idrol : null;
-        
-        return [
-            'categorias' => $categorias,
-            'idrol' => $idrol
-        ];
+        if (!$request->ajax()) return redirect('/');
+        return $this->listarPorTipo($request, 'M');
     }
     public function selectCategoria(Request $request)
     {
@@ -96,47 +301,8 @@ class CategoriaController extends Controller
      */
     public function store(Request $request)
     {
-        if (!$request->ajax())
-            return redirect('/');
-
-        // ✅ Validar permiso por rol
-        $user = auth()->user();
-        if (!$user || !in_array($user->idrol, [1, 4])) {
-            return response()->json([
-                'error' => true,
-                'message' => 'Acceso denegado. Esta acción solo está permitida para Administradores.'
-            ], 403);
-        }
-
-        Log::info('Datos REGISTRAR CATEGORIA', [
-            'nombre' => $request->nombre,
-            'tipo_categoria' => $request->tipo_categoria,
-        ]);
-
-        // Convertir a mayúsculas y eliminar acentos
-        $nombre = Str::upper(Str::ascii($request->nombre));
-
-        // Buscar si ya existe la categoría
-        $categoria = Categoria::all()->first(function ($item) use ($nombre) {
-            return Str::upper(Str::ascii($item->nombre)) === $nombre;
-        });
-
-        if ($categoria) {
-            // Si existe, devolver su id
-            return response()->json($categoria);
-        } else {
-            // Si no existe, crear nueva categoría
-            $categoria = new Categoria();
-            $categoria->nombre = $nombre;
-            $categoria->descripcion = $request->descripcion ?? null;
-            $categoria->codigoProductoSin = $request->codigoProductoSin ?? null;
-            $categoria->actividadEconomica = $request->actividadEconomica ?? null;
-            $categoria->tipo_categoria = $request->tipo_categoria ?? null;
-            $categoria->condicion = '1';
-            $categoria->save();
-
-            return response()->json($categoria);
-        }
+        if (!$request->ajax()) return redirect('/');
+        return $this->crearCategoria($request, $request->tipo_categoria ?? 'M');
     }
 
     /**
@@ -148,34 +314,35 @@ class CategoriaController extends Controller
      */
     public function update(Request $request)
     {
-        if (!$request->ajax())
-            return redirect('/');
+        if (!$request->ajax()) return redirect('/');
 
-        // ✅ Validar permiso por rol
-        $user = auth()->user();
-        if (!$user || !in_array($user->idrol, [1, 4])) {
-            return response()->json([
-                'error' => true,
-                'message' => 'Acceso denegado. Esta acción solo está permitida para Administradores.'
-            ], 403);
-        }
-        
-        $nombre = Str::upper(Str::ascii($request->nombre));
+        CategoriaSiatCatalogo::autorizarConfiguracion();
+        $empresa = CategoriaSiatCatalogo::empresaSolicitada($request);
+        $this->validate($request, [
+            'id' => 'required|integer|exists:categorias,id',
+            'nombre' => 'required|string|max:255',
+        ]);
 
-        $categoria = Categoria::findOrFail($request->id);
-        $categoria->nombre = $nombre;
-        $categoria->descripcion = $request->descripcion;
-        $categoria->codigoProductoSin = $request->codigoProductoSin ?? null;
-        $categoria->actividadEconomica = $request->actividadEconomica ?? null;
-        $categoria->condicion = '1';
-        //$categoria->condicion = '1';
-        $categoria->save();
+        $configuracion = $this->configuracionSolicitada($request, $empresa);
+
+        return DB::transaction(function () use ($request, $empresa, $configuracion) {
+            Empresa::where('id', $empresa->id)->lockForUpdate()->firstOrFail();
+            $categoria = Categoria::findOrFail($request->id);
+            $categoria->nombre = Str::upper(Str::ascii($request->nombre));
+            $categoria->descripcion = $request->descripcion;
+            // La edición de datos generales no reactiva una categoría desactivada.
+            $categoria->save();
+            $this->guardarConfiguracion($categoria, $empresa, $configuracion);
+
+            return response()->json(['message' => 'Categoría actualizada correctamente.']);
+        });
     }
 
     public function desactivar(Request $request)
     {
         if (!$request->ajax())
             return redirect('/');
+        CategoriaSiatCatalogo::autorizarConfiguracion();
         $categoria = Categoria::findOrFail($request->id);
         $categoria->condicion = '0';
         $categoria->save();
@@ -185,6 +352,7 @@ class CategoriaController extends Controller
     {
         if (!$request->ajax())
             return redirect('/');
+        CategoriaSiatCatalogo::autorizarConfiguracion();
         $categoria = Categoria::findOrFail($request->id);
         $categoria->condicion = '1';
         $categoria->save();
@@ -192,8 +360,14 @@ class CategoriaController extends Controller
     //---importacion--
     public function importsaveExecelUser(Request $request)
     {
-        $path = $request->file('select_users_file')->getRealPath();
-        Excel::import(new LineaImport, $path);
+        CategoriaSiatCatalogo::autorizarConfiguracion();
+        $empresa = CategoriaSiatCatalogo::empresaSolicitada($request);
+        if ((string) $empresa->nit !== CategoriaSiatCatalogo::NIT_ORIGINAL) {
+            abort(422, 'La importación antigua de categorías no permite cambiar configuraciones de otro NIT.');
+        }
+        // El importador antiguo no fue compartido. Se bloquea temporalmente para
+        // no dejar homologaciones de categorías desactualizadas frente a la tabla nueva.
+        abort(422, 'La importación de categorías debe actualizarse para la configuración multiempresa antes de utilizarse.');
     }
     //---exportar---
     public function excelLinea()
@@ -208,79 +382,13 @@ class CategoriaController extends Controller
 
     public function storeServicio(Request $request)
     {
-        if (!$request->ajax())
-            return redirect('/');
-
-        // ✅ Validar permiso por rol
-        $user = auth()->user();
-        if (!$user || !in_array($user->idrol, [1, 4])) {
-            return response()->json([
-                'error' => true,
-                'message' => 'Acceso denegado. Esta acción solo está permitida para Administradores.'
-            ], 403);
-        }
-
-        Log::info('Datos REGISTRAR CATEGORIA', [
-            'nombre' => $request->nombre,
-            'tipo_categoria' => $request->tipo_categoria,
-        ]);
-
-        // Convertir a mayúsculas y eliminar acentos
-        $nombre = Str::upper(Str::ascii($request->nombre));
-
-        // Buscar si ya existe la categoría
-        $categoria = Categoria::all()->first(function ($item) use ($nombre) {
-            return Str::upper(Str::ascii($item->nombre)) === $nombre;
-        });
-
-        if ($categoria) {
-            // Si existe, devolver su id
-            return response()->json($categoria);
-        } else {
-            // Si no existe, crear nueva categoría
-            $categoria = new Categoria();
-            $categoria->nombre = $nombre;
-            $categoria->descripcion = $request->descripcion ?? null;
-            $categoria->codigoProductoSin = $request->codigoProductoSin; // o tu lógica
-            $categoria->actividadEconomica = $request->actividadEconomica; // o tu lógica
-            $categoria->tipo_categoria = 'S';
-            $categoria->condicion = '1';
-            $categoria->save();
-
-            return response()->json($categoria);
-        }
+        if (!$request->ajax()) return redirect('/');
+        return $this->crearCategoria($request, 'S');
     }
 
     public function indexServicio(Request $request)
     {
-        if (!$request->ajax())
-            return redirect('/');
-
-        $buscar = $request->buscar;
-        $criterio = $request->criterio;
-
-        if ($buscar == '') {
-            $categorias = Categoria::where('tipo_categoria', 'S')
-                ->orderBy('id', 'desc');
-        } else {
-            $categorias = Categoria::where('tipo_categoria', 'S')
-                ->where(function ($q) use ($buscar) {
-                    $q->where('categorias.nombre', 'like', '%' . $buscar . '%')
-                        ->orWhere('categorias.descripcion', 'like', '%' . $buscar . '%')
-                        ->orWhere('categorias.codigoProductoSin', 'like', '%' . $buscar . '%');
-                })
-                ->orderBy('id', 'desc');
-        }
-
-        $categorias = $categorias->get();
-        
-        $usuario = \Auth::user();
-        $idrol = $usuario ? $usuario->idrol : null;
-        
-        return [
-            'categorias' => $categorias,
-            'idrol' => $idrol
-        ];
+        if (!$request->ajax()) return redirect('/');
+        return $this->listarPorTipo($request, 'S');
     }
-
 }
