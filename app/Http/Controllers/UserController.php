@@ -12,28 +12,19 @@ use App\User;
 use App\Persona;
 use App\Sucursales;
 use App\Exports\UserExport;
+use App\Services\ConsultaUsuariosEmpresa;
 use Illuminate\Support\Facades\Auth;
 use Maatwebsite\Excel\Facades\Excel;
 
 class UserController extends Controller
 {
-   public function index(Request $request)
+    public function index(Request $request)
     {
         if (!$request->ajax())
             return redirect('/');
 
-        $buscar = $request->buscar;
-
-        $usuario = \Auth::user();
-        $idrol = $usuario->idrol;
-        $idsucursal = $usuario->idsucursal;
-
-        $esControlSistema = $usuario->usuario === 'controlsistema';
-
-        $query = User::join('personas', 'users.id', '=', 'personas.id')
-            ->join('roles', 'users.idrol', '=', 'roles.id')
-            ->join('sucursales', 'users.idsucursal', '=', 'sucursales.id')
-            ->join('punto_ventas', 'users.idpuntoventa', '=', 'punto_ventas.id')
+        $usuario = Auth::user();
+        $personas = ConsultaUsuariosEmpresa::consulta($request, $usuario)
             ->select(
                 'personas.id',
                 'personas.nombre',
@@ -50,41 +41,24 @@ class UserController extends Controller
                 'users.idsucursal',
                 'users.idpuntoventa',
                 'sucursales.nombre as sucursal',
+                'sucursales.idempresa',
+                'empresas.nombre as nombre_empresa',
+                'empresas.nit as nit_empresa',
                 'punto_ventas.nombre as puntoventa'
-            );
+            )
+            ->orderBy('personas.id', 'desc')->get();
 
-        // Ocultar Control Sistemas para los demás usuarios
-        if (!$esControlSistema) {
-            $query->where('users.usuario', '!=', 'controlsistema');
-        }
-
-        // Si el usuario es rol 1, filtra por sucursal y excluye rol 4
-        /*if ($idrol == 1) {
-            $query->where('users.idsucursal', $idsucursal)
-                ->where('users.idrol', '<>', 4);
-        }*/
-
-        // Búsqueda global en varias columnas
-        if (!empty($buscar)) {
-            $query->where(function ($q) use ($buscar) {
-                $q->where('personas.nombre', 'like', "%$buscar%")
-                    ->orWhere('personas.tipo_documento', 'like', "%$buscar%")
-                    ->orWhere('personas.num_documento', 'like', "%$buscar%")
-                    ->orWhere('personas.direccion', 'like', "%$buscar%")
-                    ->orWhere('personas.telefono', 'like', "%$buscar%")
-                    ->orWhere('personas.email', 'like', "%$buscar%")
-                    ->orWhere('users.usuario', 'like', "%$buscar%")
-                    ->orWhere('roles.nombre', 'like', "%$buscar%")
-                    ->orWhere('sucursales.nombre', 'like', "%$buscar%");
-            });
-        }
-
-        $personas = $query->orderBy('personas.id', 'desc')->get();
-
-        return [
+        $respuesta = [
             'personas' => $personas,
-            'idrol' => $idrol
+            'idrol' => $usuario->idrol,
+            'idsucursal_auth' => $usuario->idsucursal
         ];
+
+        // El listado inicial trae las opciones; búsquedas posteriores reutilizan las mismas.
+        if ($request->input('incluir_filtros') == 1) {
+            $respuesta['filtros'] = ConsultaUsuariosEmpresa::opciones($usuario);
+        }
+        return $respuesta;
     }
 
 
@@ -92,6 +66,11 @@ class UserController extends Controller
     {
         if (!$request->ajax())
             return redirect('/');
+
+        ConsultaUsuariosEmpresa::validarAsignacion(
+            $request->idrol, $request->idsucursal, $request->idpuntoventa,
+            Auth::user(), $request->usuario
+        );
 
         try {
             DB::beginTransaction();
@@ -136,8 +115,9 @@ class UserController extends Controller
             $user->save();
 
             DB::commit();
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollBack();
+            throw $e;
         }
     }
 
@@ -149,7 +129,14 @@ class UserController extends Controller
         try {
             DB::beginTransaction();
 
-            $user = User::findOrFail($request->id);
+            $user = User::where('id', $request->id)->lockForUpdate()->firstOrFail();
+            ConsultaUsuariosEmpresa::autorizarGestion($user, Auth::user());
+            ConsultaUsuariosEmpresa::validarAsignacion(
+                $request->filled('idrol') ? $request->idrol : $user->idrol,
+                $request->filled('idsucursal') ? $request->idsucursal : $user->idsucursal,
+                $request->filled('idpuntoventa') ? $request->idpuntoventa : $user->idpuntoventa,
+                Auth::user(), $request->usuario
+            );
             $persona = Persona::findOrFail($user->id);
             $persona->nombre = $request->nombre;
             $persona->tipo_documento = $request->tipo_documento;
@@ -190,7 +177,6 @@ class UserController extends Controller
                 'email' => $request->email,
                 'fotografia' => $nombreimagen,
                 'usuario' => $request->usuario,
-                'password' => $request->password,
                 'idrol' => $request->idrol,
                 'id' => $request->id
 
@@ -218,8 +204,9 @@ class UserController extends Controller
             $user->save();
 
             DB::commit();
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollBack();
+            throw $e;
         }
     }
 
@@ -227,26 +214,33 @@ class UserController extends Controller
     {
         if (!$request->ajax())
             return redirect('/');
-        $user = User::findOrFail($request->id);
-        $user->condicion = '0';
-        $user->save();
+        DB::transaction(function () use ($request) {
+            $user = User::where('id', $request->id)->lockForUpdate()->firstOrFail();
+            ConsultaUsuariosEmpresa::autorizarGestion($user, Auth::user());
+            $user->condicion = '0';
+            $user->save();
+        });
     }
 
     public function activar(Request $request)
     {
         if (!$request->ajax())
             return redirect('/');
-        $user = User::findOrFail($request->id);
-        $user->condicion = '1';
-        $user->save();
+        DB::transaction(function () use ($request) {
+            $user = User::where('id', $request->id)->lockForUpdate()->firstOrFail();
+            ConsultaUsuariosEmpresa::autorizarGestion($user, Auth::user());
+            $user->condicion = '1';
+            $user->save();
+        });
     }
 
-    public function listarReporteUsuariosExcel()
+    public function listarReporteUsuariosExcel(Request $request)
     {
+        $consulta = ConsultaUsuariosEmpresa::consulta($request, Auth::user());
         $fechaGeneracion = now()->format('Ymd_His');
         $nombreArchivo = "MisUsuarios_{$fechaGeneracion}.xlsx";
 
-        return Excel::download(new UserExport, $nombreArchivo);
+        return Excel::download(new UserExport($consulta), $nombreArchivo);
     }
 
     public function editarPersona(Request $request)
@@ -254,10 +248,12 @@ class UserController extends Controller
         if (!$request->ajax())
             return redirect('/');
 
+        ConsultaUsuariosEmpresa::autorizarGestion(User::findOrFail($request->id), Auth::user());
+
         $persona = User::join('personas', 'users.id', '=', 'personas.id')
             ->join('roles', 'users.idrol', '=', 'roles.id')
             ->join('sucursales', 'users.idsucursal', '=', 'sucursales.id')
-            ->select('personas.id', 'personas.nombre', 'personas.tipo_documento', 'personas.num_documento', 'personas.direccion', 'personas.telefono', 'personas.email', 'personas.fotografia', 'users.usuario', 'users.password', 'users.condicion', 'users.idrol', 'roles.nombre as rol', 'users.idsucursal', 'sucursales.nombre as sucursal')
+            ->select('personas.id', 'personas.nombre', 'personas.tipo_documento', 'personas.num_documento', 'personas.direccion', 'personas.telefono', 'personas.email', 'personas.fotografia', 'users.usuario', 'users.condicion', 'users.idrol', 'roles.nombre as rol', 'users.idsucursal', 'sucursales.nombre as sucursal')
             ->where('personas.id', $request->id);
 
         return ['persona' => $persona->first()];
@@ -271,17 +267,11 @@ class UserController extends Controller
 
         $usuario = \Auth::user();
 
-        $esControlSistema = $usuario &&
-            $usuario->usuario === 'controlsistema';
-
         $query = User::join('personas', 'users.id', '=', 'personas.id')
             ->where('personas.nombre', 'like', '%' . $filtro . '%')
             ->select('users.id', 'personas.nombre as nombre');
 
-        // Excluir Control Sistemas para los demás usuarios
-        if (!$esControlSistema) {
-            $query->where('users.usuario', '!=', 'controlsistema');
-        }
+        ConsultaUsuariosEmpresa::aplicarAlcance($query, $usuario);
 
         $usuarios = $query->orderBy('personas.nombre', 'asc')->get();
 
@@ -296,10 +286,11 @@ class UserController extends Controller
 
         $filtro = $request->filtro;
 
-        $usuarios = User::join('personas', 'users.id', '=', 'personas.id')
+        $query = User::join('personas', 'users.id', '=', 'personas.id')
             ->where('users.idrol', '=', $filtro)
-            ->select('personas.nombre as nombre', 'personas.id', 'users.condicion')
-            ->orderBy('personas.nombre', 'asc')
+            ->select('personas.nombre as nombre', 'personas.id', 'users.condicion');
+        ConsultaUsuariosEmpresa::aplicarAlcance($query, Auth::user());
+        $usuarios = $query->orderBy('personas.nombre', 'asc')
             ->get();
 
         return ['usuarios' => $usuarios];

@@ -18,8 +18,31 @@
       <div class="info-tip">
         <i class="pi pi-info-circle"></i>
         <span>
-          Filtre el nombre, rol, usuario, documento de identidad, telefono o sucursal, edite y registre nuevos usuarios.
+          <template v-if="Number(idrol_auth) === 4">Filtre por empresa, sucursal, nombre, rol, usuario o documento de identidad.</template>
+          <template v-else>Busque y gestione los usuarios de su sucursal.</template>
         </span>
+      </div>
+      <div v-if="Number(idrol_auth) === 4" class="filtros-usuarios">
+        <div class="field">
+          <label for="filtroEmpresaUsuario">Empresa</label>
+          <select id="filtroEmpresaUsuario" v-model="filtroEmpresa" @change="cambiarFiltroEmpresa"
+            class="p-inputtext p-component p-inputtext-sm input-full">
+            <option value="">Todas las empresas</option>
+            <option v-for="empresa in empresasFiltro" :key="empresa.id" :value="empresa.id">
+              {{ empresa.nombre }} — {{ empresa.nit }}
+            </option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="filtroSucursalUsuario">Sucursal</label>
+          <select id="filtroSucursalUsuario" v-model="filtroSucursal" @change="listarPersona(buscar)"
+            class="p-inputtext p-component p-inputtext-sm input-full">
+            <option value="">Todas las sucursales</option>
+            <option v-for="sucursal in sucursalesFiltradas" :key="sucursal.id" :value="sucursal.id">
+              {{ sucursal.nombre }}
+            </option>
+          </select>
+        </div>
       </div>
       <div class="toolbar-container">
         <div class="search-bar">
@@ -47,7 +70,8 @@
       </div>
 
       <div>
-        <DataTable :value="arrayPersona" :paginator="true" :rows="15" dataKey="id"
+        <DataTable :value="arrayPersona" :loading="cargandoListadoUsuarios" :first.sync="primeraFilaUsuarios"
+          :paginator="true" :rows="15" dataKey="id"
           class="p-datatable-gridlines p-datatable-sm tabla-pro" responsiveLayout="scroll">
           <Column header="Acciones">
             <template #body="slotProps">
@@ -92,6 +116,12 @@
               </span>
             </template>
           </Column>
+          <Column v-if="Number(idrol_auth) === 4" field="nombre_empresa" header="Empresa">
+            <template #body="slotProps">
+              <span>{{ slotProps.data.nombre_empresa || 'Sin empresa asignada' }}</span>
+              <small v-if="slotProps.data.nit_empresa" class="d-block text-muted">{{ slotProps.data.nit_empresa }}</small>
+            </template>
+          </Column>
           <Column field="sucursal" header="Sucursal"></Column>
           <Column field="puntoventa" header="Punto Venta"></Column>
         </DataTable>
@@ -121,7 +151,7 @@
           <label for="nombre" class="label-input">
             <span class="text-required">*</span> Rol
           </label>
-          <Dropdown class="dropdown-full" id="idrol" v-model="idrol" :options="arrayRol" optionLabel="nombre"
+          <Dropdown class="dropdown-full" id="idrol" v-model="idrol" :options="rolesFormulario" optionLabel="nombre"
             optionValue="id" placeholder="Seleccione" :class="{ 'input-error': errorPersona && !idrol }" />
         </div>
 
@@ -144,16 +174,20 @@
           <label for="nombre" class="label-input">
             <span class="text-required">*</span> Sucursal Asignada
           </label>
-          <Dropdown class="dropdown-full" id="idsucursal" v-model="idsucursal" :options="arraySucursal"
+          <Dropdown class="dropdown-full" id="idsucursal" v-model="idsucursal" :options="sucursalesFormulario"
+            @change="cambiarSucursalAsignada" :disabled="Number(idrol_auth) !== 4"
             optionLabel="nombre" optionValue="id" placeholder="Seleccione"
             :class="{ 'input-error': errorPersona && !idsucursal }" />
+          <small v-if="empresaFormulario" class="d-block text-muted">
+            Empresa: {{ empresaFormulario.nombre_empresa }} — {{ empresaFormulario.nit_empresa }}
+          </small>
         </div>
         <div class="p-field p-col-12 p-md-6">
           <label for="nombre" class="label-input">
             <span class="text-required">*</span> Punto de Venta Asignado
           </label>
           <Dropdown class="dropdown-full" id="idpuntoventa" v-model="idpuntoventa" :options="arrayPuntoVenta"
-            optionLabel="nombre" optionValue="id" placeholder="Seleccione"
+            :disabled="!idsucursal || cargandoPuntosVenta" optionLabel="nombre" optionValue="id" placeholder="Seleccione"
             :class="{ 'input-error': errorPersona && !idpuntoventa }" />
         </div>
 
@@ -236,9 +270,9 @@
         <div class="d-flex gap-2 justify-content-end modal-footer-buttons">
 
           <Button label="Cerrar" icon="pi pi-times" @click="cerrarModal" class="p-button-danger btn-sm" />
-          <Button v-if="tipoAccion == 1" label="Guardar" icon="pi pi-check" @click="registrarPersona"
+          <Button v-if="tipoAccion == 1" label="Guardar" icon="pi pi-check" @click="registrarPersona" :disabled="cargandoPuntosVenta"
             class="p-button-success btn-sm" />
-          <Button v-if="tipoAccion == 2" label="Actualizar" icon="pi pi-check" @click="actualizarPersona"
+          <Button v-if="tipoAccion == 2" label="Actualizar" icon="pi pi-check" @click="actualizarPersona" :disabled="cargandoPuntosVenta"
             class="p-button-warning btn-sm" />
         </div>
 
@@ -347,8 +381,18 @@ export default {
       dialogClaveAdministrativa: false,
       claveAdministrativa: '',
       idrol_auth: null,
+      idsucursal_auth: null,
+      filtroEmpresa: '',
+      filtroSucursal: '',
+      empresasFiltro: [],
+      sucursalesFiltro: [],
+      cargandoListadoUsuarios: false,
+      versionListadoUsuarios: 0,
+      primeraFilaUsuarios: 0,
 
       arrayPuntoVenta: [],
+      cargandoPuntosVenta: false,
+      versionPuntosVenta: 0,
       idpuntoventa: '',
       modalFoto: false,
       fotoSeleccionada: null,
@@ -391,7 +435,6 @@ export default {
       idsucursal: "",
       arrayPersona: [],
       arrayRol: [],
-      arraySucursal: [],
       modal: false,
       tituloModal: "",
       tipoAccion: 0,
@@ -416,12 +459,25 @@ export default {
     }
   },
   computed: {
-    filteredPuntosVenta() {
-      if (this.idsucursal === 0) {
-        return [];
-      } else {
-        return this.arrayPuntoVenta.filter(puntoventa => puntoventa.idsucursal === this.idsucursal);
-      }
+    sucursalesFiltradas() {
+      if (!this.filtroEmpresa) return this.sucursalesFiltro;
+      return this.sucursalesFiltro.filter(s => Number(s.idempresa) === Number(this.filtroEmpresa));
+    },
+    rolesFormulario() {
+      return Number(this.idrol_auth) === 4
+        ? this.arrayRol : this.arrayRol.filter(r => Number(r.id) !== 4);
+    },
+    sucursalesFormulario() {
+      // El filtro del listado no modifica las opciones del formulario.
+      return this.sucursalesFiltro.filter(s =>
+        (Number(s.condicion) === 1 ||
+          (this.tipoAccion === 2 && Number(s.id) === Number(this.idsucursal))) &&
+        (Number(this.idrol_auth) === 4 || Number(s.id) === Number(this.idsucursal_auth))
+      );
+    },
+    empresaFormulario() {
+      const sucursal = this.sucursalesFiltro.find(s => Number(s.id) === Number(this.idsucursal));
+      return sucursal && sucursal.nombre_empresa ? sucursal : null;
     },
     isActived: function () {
       return this.pagination.current_page;
@@ -511,35 +567,65 @@ export default {
         });
     },
 
-    obtenerPuntosDeVenta() {
-      if (this.idsucursal === '0') {
+    cambiarSucursalAsignada() {
+      // Solo un cambio manual limpia el punto; al editar se conserva si es válido.
+      this.idpuntoventa = '';
+      this.arrayPuntoVenta = [];
+    },
+    async obtenerPuntosDeVenta() {
+      const version = ++this.versionPuntosVenta;
+      const sucursal = Number(this.idsucursal);
+      this.arrayPuntoVenta = [];
+      if (!sucursal) {
+        this.idpuntoventa = '';
+        this.cargandoPuntosVenta = false;
         return;
       }
-
-      axios.get(`/api/puntosDeVenta/${this.idsucursal}`)
-        .then(response => {
-          this.arrayPuntoVenta = response.data;
-        })
-        .catch(error => {
-          console.error('Error al obtener los puntos de venta:', error);
-        });
+      this.cargandoPuntosVenta = true;
+      try {
+        const response = await axios.get(`/api/puntosDeVenta/${sucursal}`);
+        if (version !== this.versionPuntosVenta || Number(this.idsucursal) !== sucursal) return;
+        if (!Array.isArray(response.data)) throw new Error('Respuesta inválida de puntos de venta.');
+        this.arrayPuntoVenta = response.data.filter(p =>
+          p.idsucursal == null || Number(p.idsucursal) === sucursal
+        ).map(p => ({ ...p, id: Number(p.id) }));
+        if (!this.arrayPuntoVenta.some(p => Number(p.id) === Number(this.idpuntoventa))) {
+          this.idpuntoventa = '';
+        }
+      } catch (error) {
+        if (version !== this.versionPuntosVenta || Number(this.idsucursal) !== sucursal) return;
+        this.arrayPuntoVenta = [];
+        this.idpuntoventa = '';
+        console.error('Error al obtener los puntos de venta:', error);
+        this.toastError('No se pudieron cargar los puntos de venta.');
+      } finally {
+        if (version === this.versionPuntosVenta) this.cargandoPuntosVenta = false;
+      }
     },
     verFoto(foto) {
       this.fotoSeleccionada = foto || "defecto.jpg";
       this.modalFoto = true;
     },
     onBuscarInput() {
-      if (this.searchTimeout) {
-        clearTimeout(this.searchTimeout);
-      }
+      if (this.searchTimeout) clearTimeout(this.searchTimeout);
+      this.versionListadoUsuarios += 1;
+      this.arrayPersona = [];
+      this.cargandoListadoUsuarios = true;
       this.searchTimeout = setTimeout(() => {
+        this.searchTimeout = null;
         this.listarPersona(this.buscar);
       }, 300);
     },
+    cambiarFiltroEmpresa() {
+      this.filtroSucursal = '';
+      return this.listarPersona(this.buscar);
+    },
     resetBusqueda() {
       this.buscar = "";
+      this.filtroEmpresa = '';
+      this.filtroSucursal = '';
       this.listarPersona(this.buscar);
-      this.toastSuccess("Búsqueda limpiada. Mostrando todos los registros")
+      this.toastSuccess("Filtros limpiados");
     },
     toastSuccess(mensaje) {
       this.$toast.add({
@@ -591,44 +677,53 @@ export default {
     onPage(event) {
       this.listarPersona(this.buscar);
     },
+    parametrosUsuarios(buscar = this.buscar) {
+      const params = { buscar: buscar || '' };
+      if (Number(this.idrol_auth) === 4) {
+        if (this.filtroEmpresa) params.empresa_id = this.filtroEmpresa;
+        if (this.filtroSucursal) params.sucursal_id = this.filtroSucursal;
+      }
+      return params;
+    },
     async listarPersona(buscar) {
-      let me = this;
+      if (this.searchTimeout) clearTimeout(this.searchTimeout);
+      this.searchTimeout = null;
+      const version = ++this.versionListadoUsuarios;
+      this.primeraFilaUsuarios = 0;
+      this.arrayPersona = [];
+      this.cargandoListadoUsuarios = true;
       try {
-        me.isLoading = true;
-
-        const url = "/user?buscar=" + buscar;
-        const response = await axios.get(url);
-        me.arrayPersona = response.data.personas;
-        me.idrol_auth = response.data.idrol;
-        console.log("user rol: ", me.idrol_auth);
+        const params = this.parametrosUsuarios(buscar);
+        params.incluir_filtros = 1;
+        const response = await axios.get('/user', { params });
+        if (version !== this.versionListadoUsuarios) return;
+        const datos = response.data;
+        if (!Array.isArray(datos.personas) || !datos.filtros) {
+          throw new Error('Respuesta inválida del listado de usuarios.');
+        }
+        this.arrayPersona = datos.personas;
+        this.idrol_auth = Number(datos.idrol);
+        this.idsucursal_auth = Number(datos.idsucursal_auth) || null;
+        this.empresasFiltro = (datos.filtros.empresas || []).map(e => ({ ...e, id: Number(e.id) }));
+        this.sucursalesFiltro = (datos.filtros.sucursales || []).map(s => ({
+          ...s, id: Number(s.id), idempresa: Number(s.idempresa) || null
+        }));
       } catch (error) {
+        if (version !== this.versionListadoUsuarios) return;
+        this.arrayPersona = [];
         console.error("Error al listar usuarios:", error);
-        Swal.fire("Error", "No se pudieron cargar los usuarios", "error");
+        this.toastError("No se pudieron cargar los usuarios.");
       } finally {
-        me.isLoading = false;
+        if (version === this.versionListadoUsuarios) this.cargandoListadoUsuarios = false;
       }
     },
     selectRol() {
       let me = this;
       var url = "/rol/selectRol";
-      axios
+      return axios
         .get(url)
         .then(function (response) {
-          var respuesta = response.data;
-          me.arrayRol = respuesta.roles;
-        })
-        .catch(function (error) {
-          console.log(error);
-        });
-    },
-    selectSucursal() {
-      let me = this;
-      var url = "/sucursal/selectSucursal";
-      axios
-        .get(url)
-        .then(function (response) {
-          var respuesta = response.data;
-          me.arraySucursal = respuesta.sucursales;
+          me.arrayRol = (response.data.roles || []).map(r => ({ ...r, id: Number(r.id) }));
         })
         .catch(function (error) {
           console.log(error);
@@ -699,7 +794,7 @@ export default {
         this.$toast.add({
           severity: "error",
           summary: "Error",
-          detail: "No se pudo registrar el usuario.",
+          detail: (error.response && error.response.data && error.response.data.message) || "No se pudo registrar el usuario.",
           life: 3000,
         });
       } finally {
@@ -753,7 +848,7 @@ export default {
         this.$toast.add({
           severity: "error",
           summary: "Error",
-          detail: "No se pudo actualizar el usuario.",
+          detail: (error.response && error.response.data && error.response.data.message) || "No se pudo actualizar el usuario.",
           life: 3000,
         });
       }
@@ -782,9 +877,10 @@ export default {
           "La sucursal del usuario no puede estar vacía."
         );
 
-      if (!this.idpuntoventa)
+      if (this.cargandoPuntosVenta || !this.idpuntoventa ||
+          !this.arrayPuntoVenta.some(p => Number(p.id) === Number(this.idpuntoventa)))
         this.errorMostrarMsjPersona.push(
-          "El punto de venta del usuario no puede estar vacío."
+          "Seleccione un punto de venta válido de la sucursal."
         );
 
       if (!this.password)
@@ -835,7 +931,6 @@ export default {
     },
     abrirModal(modelo, accion, data = []) {
       this.selectRol();
-      this.selectSucursal();
       switch (modelo) {
         case "persona": {
           switch (accion) {
@@ -852,7 +947,7 @@ export default {
               this.password = "";
               this.fotografia = "";
               this.idrol = 0;
-              this.idsucursal = 0;
+              this.idsucursal = Number(this.idrol_auth) === 4 ? 0 : this.idsucursal_auth;
               this.tipoAccion = 1;
               this.idpuntoventa = '';
               break;
@@ -869,14 +964,16 @@ export default {
               this.telefono = data["telefono"];
               this.email = data["email"];
               this.usuario = data["usuario"];
-              this.password = data["password"];
+              this.password = "";
               this.fotografia = data["fotografia"];
               this.fotoMuestra = data["fotografia"]
                 ? "img/usuarios/" + data["fotografia"]
                 : "img/usuarios/defecto.jpg";
-              this.idrol = data["idrol"];
-              this.idsucursal = data["idsucursal"];
-              this.idpuntoventa = data['idpuntoventa'];
+              this.idrol = Number(data["idrol"]) || 0;
+              const mismaSucursal = Number(this.idsucursal) === Number(data["idsucursal"]);
+              this.idsucursal = Number(data["idsucursal"]) || 0;
+              this.idpuntoventa = Number(data['idpuntoventa']) || '';
+              if (mismaSucursal) this.obtenerPuntosDeVenta();
               break;
             }
           }
@@ -969,12 +1066,13 @@ export default {
     },
 
     async cargarReporteUsuariosExcel() {
-      await this.descargarReporte("/user/listarReporteUsuariosExcel", null);
+      await this.descargarReporte("/user/listarReporteUsuariosExcel", null, this.parametrosUsuarios());
     },
-    async descargarReporte(url, nombreArchivo) {
+    async descargarReporte(url, nombreArchivo, params = {}) {
       try {
         this.isLoading = true;
         const response = await axios.get(url, {
+          params,
           responseType: 'blob'
         });
 
@@ -1022,7 +1120,6 @@ export default {
       await Promise.all([
         this.listarPersona(this.buscar),
         this.selectRol(),
-        this.selectSucursal(),
       ]);
     } catch (error) {
       console.error("Error en la carga inicial:", error);
@@ -1031,10 +1128,42 @@ export default {
       this.isLoading = false; // Desactivar loading justo cuando todo termine
     }
   },
+  beforeDestroy() {
+    clearTimeout(this.searchTimeout);
+    this.versionListadoUsuarios += 1;
+    this.versionPuntosVenta += 1;
+    window.removeEventListener("resize", this.handleResize);
+  },
 };
 </script>
 
 <style scoped>
+.filtros-usuarios {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.filtros-usuarios .field {
+  flex: 0 1 270px;
+  min-width: 180px;
+}
+.filtros-usuarios label {
+  display: block;
+  font-size: 12px;
+  font-weight: bold;
+  margin-bottom: 4px;
+}
+.filtros-usuarios select {
+  width: 100%;
+}
+@media (max-width: 575px) {
+  .filtros-usuarios .field {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+}
 /* 🔹 Estilo más pequeño para todos los Toasts */
 .p-toast {
   width: 300px !important;

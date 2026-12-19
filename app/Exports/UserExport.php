@@ -2,7 +2,7 @@
 
 namespace App\Exports;
 
-use App\User;
+use App\Services\ConsultaUsuariosEmpresa;
 use Maatwebsite\Excel\Concerns\FromQuery;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithCustomStartCell;
@@ -21,10 +21,13 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 class UserExport implements FromQuery, WithHeadings, WithMapping, WithColumnWidths, WithStyles, WithCustomStartCell, WithEvents, WithDrawings
 {
     protected $fechaGeneracion;
+    protected $consulta;
 
-    public function __construct()
+    public function __construct($consulta = null)
     {
         $this->fechaGeneracion = date('d/m/Y H:i:s');
+        // Compatibilidad con instancias anteriores, conservando el alcance del usuario autenticado.
+        $this->consulta = $consulta ?: ConsultaUsuariosEmpresa::consulta(request(), auth()->user());
     }
 
     /**
@@ -33,10 +36,7 @@ class UserExport implements FromQuery, WithHeadings, WithMapping, WithColumnWidt
      */
     public function query()
     {
-        return User::join('personas', 'users.id', '=', 'personas.id')
-            ->join('roles', 'users.idrol', '=', 'roles.id')
-            ->join('sucursales', 'users.idsucursal', '=', 'sucursales.id')
-            ->leftJoin('punto_ventas', 'users.idpuntoventa', '=', 'punto_ventas.id')
+        return (clone $this->consulta)
             ->select(
                 'personas.nombre',
                 'personas.tipo_documento',
@@ -44,6 +44,8 @@ class UserExport implements FromQuery, WithHeadings, WithMapping, WithColumnWidt
                 'personas.telefono',
                 'users.usuario',
                 'roles.nombre as rol',
+                'empresas.nombre as nombre_empresa',
+                'empresas.nit as nit_empresa',
                 'sucursales.nombre as sucursal',
                 'punto_ventas.nombre as puntoventa'
             )
@@ -61,6 +63,8 @@ class UserExport implements FromQuery, WithHeadings, WithMapping, WithColumnWidt
             'Teléfono',
             'Usuario',
             'Rol',
+            'Empresa',
+            'NIT empresa',
             'Sucursal',
             'Punto de Venta', // Ubicada después de Sucursal
         ];
@@ -77,7 +81,9 @@ class UserExport implements FromQuery, WithHeadings, WithMapping, WithColumnWidt
             $row->telefono,
             $row->usuario,
             $row->rol,
-            $row->sucursal,
+            $row->nombre_empresa ?: 'Sin empresa asignada',
+            $row->nit_empresa ? (string) $row->nit_empresa : '',
+            $row->sucursal ?: 'Sin sucursal',
             $row->puntoventa ?: 'Sin punto de venta', // Manejo de valor por defecto
         ];
     }
@@ -93,8 +99,10 @@ class UserExport implements FromQuery, WithHeadings, WithMapping, WithColumnWidt
             'C' => 18, // Teléfono
             'D' => 20, // Usuario
             'E' => 20, // Rol
-            'F' => 25, // Sucursal
-            'G' => 28, // Punto de Venta
+            'F' => 28, // Empresa
+            'G' => 19, // NIT empresa
+            'H' => 25, // Sucursal
+            'I' => 28, // Punto de Venta
         ];
     }
 
@@ -137,18 +145,18 @@ class UserExport implements FromQuery, WithHeadings, WithMapping, WithColumnWidt
                 $sheet = $event->sheet;
 
                 // Título del Reporte
-                $sheet->mergeCells('C2:G2');
+                $sheet->mergeCells('C2:I2');
                 $sheet->setCellValue('C2', 'REPORTE DE USUARIOS');
                 $sheet->getStyle('C2')->getFont()->setBold(true)->setSize(16);
                 $sheet->getStyle('C2')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
 
                 // Fecha de Generación
-                $sheet->mergeCells('C3:G3');
+                $sheet->mergeCells('C3:I3');
                 $sheet->setCellValue('C3', 'Fecha de generación: ' . $this->fechaGeneracion);
                 $sheet->getStyle('C3')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
 
                 // Información adicional
-                $sheet->setCellValue('A5', 'Reporte: General de Usuarios');
+                $sheet->setCellValue('A5', 'Reporte: Usuarios según los filtros aplicados');
                 $sheet->getStyle('A5')->getFont()->setBold(true);
             },
         ];
@@ -160,7 +168,7 @@ class UserExport implements FromQuery, WithHeadings, WithMapping, WithColumnWidt
     public function styles(Worksheet $sheet)
     {
         // Estilo para los encabezados de la tabla (Fila 8)
-        $sheet->getStyle('A8:G8')->applyFromArray([
+        $sheet->getStyle('A8:I8')->applyFromArray([
             'font' => ['bold' => true, 'color' => ['rgb' => 'FFFFFF']],
             'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => '34495E']],
             'alignment' => [
@@ -172,7 +180,7 @@ class UserExport implements FromQuery, WithHeadings, WithMapping, WithColumnWidt
         // Estilo para el contenido (bordes y alineación)
         $highestRow = $sheet->getHighestRow();
         if ($highestRow >= 9) {
-            $sheet->getStyle('A9:G' . $highestRow)->applyFromArray([
+            $sheet->getStyle('A9:I' . $highestRow)->applyFromArray([
                 'borders' => [
                     'allBorders' => [
                         'borderStyle' => Border::BORDER_THIN,
