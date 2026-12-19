@@ -56,6 +56,7 @@ use App\Services\CodigosSiatVenta;
 use App\Services\ReintentosFacturaSiat;
 use App\Services\FiltrosEmpresaVenta;
 use App\Services\AnulacionFiscalVenta;
+use App\Services\LogoDocumentoVenta;
 
 
 use function Ramsey\Uuid\v1;
@@ -4767,48 +4768,41 @@ class VentaController extends Controller
     }
 
 
+    private function validarAccesoImpresionRollo(Venta $venta)
+    {
+        $usuario = Auth::user();
+        $rol = $usuario ? (int) $usuario->idrol : 0;
+        if (!in_array($rol, [1, 2, 4], true) ||
+            ($rol !== 4 && (int) $usuario->idsucursal !== (int) $venta->idsucursal) ||
+            ($rol === 2 && (int) $usuario->id !== (int) $venta->idusuario)) {
+            abort(403, 'No tiene permiso para imprimir esta venta.');
+        }
+    }
+
     public function imprimirFacturaRollo($id)
     {
-        $user = Auth::user();
-        $codigoPuntoVenta = '';
-        if (!empty($user->idpuntoventa)) {
-            $puntoVenta = PuntoVenta::find($user->idpuntoventa);
-            if ($puntoVenta) {
-                $codigoPuntoVenta = $puntoVenta->codigoPuntoVenta;
-            }
+        $factura = Factura::findOrFail($id);
+        $venta = Venta::findOrFail($factura->idventa);
+        $this->validarAccesoImpresionRollo($venta);
+
+        // Todos los datos fiscales de la representación original provienen del XML.
+        $archivoXML = @simplexml_load_string((string) $factura->productos, 'SimpleXMLElement', LIBXML_NONET);
+        if (!$archivoXML || !isset($archivoXML->cabecera) ||
+            !ctype_digit(trim((string) $archivoXML->cabecera->nitEmisor)) ||
+            (string) $archivoXML->cabecera->cuf !== (string) $factura->cuf ||
+            (int) $archivoXML->cabecera->numeroFactura !== (int) $factura->numeroFactura) {
+            abort(409, 'No se pudo identificar la factura original.');
+        }
+        $nitEmisor = trim((string) $archivoXML->cabecera->nitEmisor);
+
+        // Mantener el contrato JSON que consume Venta.vue. La URL apunta a esta
+        // misma ruta autenticada, pero devuelve el PDF directamente sin archivo compartido.
+        if ((string) request()->query('pdf', '') !== '1') {
+            return response()->json([
+                'url' => url('factura/imprimirRollo/' . $factura->id) . '?pdf=1',
+            ])->header('Cache-Control', 'private, no-store, max-age=0');
         }
 
-        //$puntoVenta = $user->idpuntoventa;
-        $puntoVenta = $codigoPuntoVenta;
-
-        $facturas = Factura::join('ventas', 'facturas.idventa', '=', 'ventas.id')
-            ->join('personas', 'facturas.idcliente', '=', 'personas.id')
-            ->join('users', 'ventas.idusuario', '=', 'users.id')
-            ->join('sucursales', 'ventas.idsucursal', '=', 'sucursales.id')
-            ->join('empresas', 'sucursales.idempresa', '=', 'empresas.id')
-            ->select(
-                'facturas.*',
-                'personas.nombre as razonSocial',
-                'personas.num_documento as documentoid',
-                'sucursales.nombre as nombreSucursal',
-                'empresas.razonSocial as razonSocialEmpresa',
-                'empresas.nombre as nombreEmpresa',
-                'sucursales.codigoSucursal as codigoSucursal'
-
-            )
-            ->where('facturas.id', '=', $id)
-            ->orderBy('facturas.id', 'desc')->paginate(3);
-
-        Log::info('Resultado', [
-            //'facturas' => $facturas,
-            'idFactura' => $id,
-        ]);
-
-        //dd($facturas);
-
-        $xml = $facturas[0]->productos;
-        $archivoXML = new SimpleXMLElement($xml);
-        $nitEmisor = $archivoXML->cabecera[0]->nitEmisor;
         $numeroFactura = str_pad($archivoXML->cabecera[0]->numeroFactura, 5, "0", STR_PAD_LEFT);
         $cuf = $archivoXML->cabecera[0]->cuf;
         $direccion = $archivoXML->cabecera[0]->direccion;
@@ -4833,7 +4827,6 @@ class VentaController extends Controller
         $letra = ($cifrasEnLetras->convertirBolivianosEnLetras($totalpagar));
         $razonSocialEmpresa = (string) $archivoXML->cabecera[0]->razonSocialEmisor;
         $puntoVenta = (string) $archivoXML->cabecera[0]->codigoPuntoVenta;
-        $nombreEmpresa = $facturas[0]->nombreEmpresa ?? '';
 
         $url = 'https://siat.impuestos.gob.bo/consulta/QR?nit=' . $nitEmisor . '&cuf=' . $cuf . '&numero=' . $numeroFactura . '&t=2';
         $options = new QROptions([
@@ -4841,9 +4834,6 @@ class VentaController extends Controller
             'imageBase64' => false,
             'scale' => 10,
         ]);
-        $qrCode = new QRCode($options);
-        $qrCode->render($url, public_path('qr/qrcode.png'));
-
         //$pdf = new FPDF('P', 'mm', array(80, 0));
         $pdf = new FPDF('P', 'mm', array(80, 250));
         //$pdf = new FPDF();
@@ -5006,70 +4996,55 @@ class VentaController extends Controller
         $pdf->Cell(0, 3.5, utf8_decode('Documento Fiscal Digital emitido en una modalidad de'), 0, 1, 'C');
         $pdf->Cell(0, 3.5, utf8_decode('facturación en línea'), 0, 1, 'C');
         $pdf->Ln(3);
-        $textY = $pdf->GetY(); // Posición actual después del contenido previo
-
-        $imageWidth = 25; // Ancho del QR
-        $imageHeight = 25; // Altura del QR
-        $pageWidth = $pdf->GetPageWidth();
-        $pageHeight = $pdf->GetPageHeight();
-
-        // Calcula la posición centrada horizontalmente
-        $imageX = ($pageWidth - $imageWidth) / 2;
-
-        // Verifica si hay suficiente espacio en la página para el QR
-        if (($textY + $imageHeight + 10) > $pageHeight) {
-            $pdf->AddPage(); // Agrega una nueva página si no hay espacio
-            $textY = 10; // Reinicia la posición en la nueva página
-        }
-
-        // Agrega el QR en la posición ajustada
-        //$pdf->Image(public_path('qr/qrcode.png'), $imageX, $textY + 5, $imageWidth, $imageHeight, 'PNG');
-        $qrPath = public_path('qr/qrcode.png');
-        $logoPath = public_path('img/logoPrincipal.png');
-
+        // Ubicar el logo histórico al lado del QR. Si falta o no se puede
+        // identificar, imprimir únicamente el QR centrado, nunca el logo de otro NIT.
+        $logoPath = LogoDocumentoVenta::factura($nitEmisor);
+        $medidasLogo = LogoDocumentoVenta::dimensiones($logoPath, 25, 25);
         $qrWidth = 25;
         $qrHeight = 25;
+        $pageWidth = $pdf->GetPageWidth();
+        $pageHeight = $pdf->GetPageHeight();
+        $imageY = $pdf->GetY() + 5;
 
-        $logoWidth = 25;
-        $logoHeight = 25;
-
-        $espacio = 5; // espacio entre logo y QR
-
-        $totalWidth = $logoWidth + $espacio + $qrWidth;
-
-        // Centrar ambos elementos como un bloque
-        $startX = ($pageWidth - $totalWidth) / 2;
-
-        // Logo a la izquierda
-        if (file_exists($logoPath)) {
-            $pdf->Image(
-                $logoPath,
-                $startX,
-                $textY + 5,
-                $logoWidth,
-                $logoHeight,
-                'PNG'
-            );
+        if ($imageY + $qrHeight + 10 > $pageHeight) {
+            $pdf->AddPage();
+            $imageY = $pdf->GetY() + 5;
         }
 
-        // QR a la derecha
-        $pdf->Image(
-            $qrPath,
-            $startX + $logoWidth + $espacio,
-            $textY + 5,
-            $qrWidth,
-            $qrHeight,
-            'PNG'
-        );
+        $qrX = ($pageWidth - $qrWidth) / 2;
+        if ($medidasLogo) {
+            list($logoWidth, $logoHeight) = $medidasLogo;
+            $espacio = 5;
+            // Mantener la distribución del formato original: logo a la izquierda
+            // y QR a la derecha, en dos cajas de 25 mm.
+            $startX = ($pageWidth - (25 + $espacio + $qrWidth)) / 2;
+            try {
+                $pdf->Image($logoPath, $startX + (25 - $logoWidth) / 2,
+                    $imageY + (25 - $logoHeight) / 2, $logoWidth, $logoHeight, 'PNG');
+                $qrX = $startX + 25 + $espacio;
+            } catch (\Throwable $e) {
+                // Si el logo fue reemplazado o se dañó, el QR fiscal no debe desaparecer.
+                Log::warning('No se pudo dibujar el logo de la factura.', ['idfactura' => $factura->id]);
+            }
+        }
 
-        $pdf->Output(public_path('docs/facturaRollo.pdf'), 'F');
+        // Generar un QR privado por solicitud, para que dos impresiones simultáneas
+        // no compartan la imagen ni un PDF global.
+        $qrPath = tempnam(sys_get_temp_dir(), 'qr_factura_');
+        if ($qrPath === false) abort(500, 'No se pudo preparar la imagen QR.');
+        try {
+            $qrCode = new QRCode($options);
+            $qrCode->render($url, $qrPath);
+            $pdf->Image($qrPath, $qrX, $imageY, $qrWidth, $qrHeight, 'PNG');
+            $contenido = $pdf->Output('S');
+        } finally {
+            if (is_file($qrPath)) @unlink($qrPath);
+        }
 
-        $pdfPath = public_path('docs/facturaRollo.pdf');
-        $xmlPath = public_path("docs/facturaxml.xml");
-
-        //\Mail::to($correo)->send(new \App\Mail\FacturaElectrónica($xmlPath, $pdfPath));
-
-        return response()->json(['url' => url('docs/facturaRollo.pdf')]);
+        return response($contenido, 200)
+            ->header('Content-Type', 'application/pdf')
+            ->header('Content-Disposition', 'inline; filename="factura_rollo_' . (int) $factura->id . '.pdf"')
+            ->header('Cache-Control', 'private, no-store, max-age=0');
     }
 
     private function empresaDocumentoVenta(Venta $venta)
@@ -5090,12 +5065,13 @@ class VentaController extends Controller
 
     public function imprimirResivoRollo($id)
     {
-        try {
-            $venta = Venta::with('detalles.producto')->find($id);
-            if (!$venta) {
-                return response()->json(['error' => 'NO SE ENCONTRÓ LA VENTA'], 404);
-            }
+        $venta = Venta::with('detalles.producto')->find($id);
+        if (!$venta) {
+            return response()->json(['error' => 'NO SE ENCONTRÓ LA VENTA'], 404);
+        }
+        $this->validarAccesoImpresionRollo($venta);
 
+        try {
             $persona = Persona::find($venta->idcliente);
             if (!$persona) {
                 return response()->json(['error' => 'NO SE ENCONTRÓ EL CLIENTE'], 404);
@@ -5113,14 +5089,19 @@ class VentaController extends Controller
                 $pdf->SetMargins(5, 10, 5);
                 $pdf->AddPage();
 
-                // LOGO FIJO DESDE PUBLIC/IMG/logoPrincipal.png
-                $logoPath = public_path('img/logoPrincipal.png');
-
-                if (file_exists($logoPath)) {
-                    $logoWidth = 20; // ancho en mm
-                    $xPosition = (80 - $logoWidth) / 2; // centrar en papel de 80mm
-                    $pdf->Image($logoPath, $xPosition, 2, $logoWidth);
-                    $pdf->Ln(10);
+                // Logo de la empresa histórica de esta nota de venta.
+                $logoPath = LogoDocumentoVenta::nota($venta);
+                $medidasLogo = LogoDocumentoVenta::dimensiones($logoPath, 20, 20);
+                if ($medidasLogo) {
+                    list($logoWidth, $logoHeight) = $medidasLogo;
+                    $x = ($pdf->GetPageWidth() - $logoWidth) / 2;
+                    try {
+                        $pdf->Image($logoPath, $x, 2, $logoWidth, $logoHeight, 'PNG');
+                        // Evitar que el título se superponga a logos cuadrados o verticales.
+                        $pdf->SetY(max($pdf->GetY() + 10, 2 + $logoHeight + 2));
+                    } catch (\Throwable $e) {
+                        Log::warning('No se pudo dibujar el logo de la nota de venta.', ['idventa' => $venta->id]);
+                    }
                 }
 
                 $pdf->SetFont('Courier', 'B', 10);
@@ -5298,7 +5279,8 @@ class VentaController extends Controller
                 // Enviar el archivo PDF al navegador
                 return response($pdf->Output('S'), 200)
                     ->header('Content-Type', 'application/pdf')
-                    ->header('Content-Disposition', 'inline; filename="recibo_rollo.pdf"');
+                    ->header('Content-Disposition', 'inline; filename="recibo_rollo.pdf"')
+                    ->header('Cache-Control', 'private, no-store, max-age=0');
             } else {
                 return response()->json(['error' => 'NO HAY DETALLES PARA ESTA VENTA'], 404);
             }
@@ -5348,11 +5330,20 @@ class VentaController extends Controller
                 $pdf->SetLineWidth(0.8);
                 $pdf->Line($margin, 8, $pageWidth - $margin, 8);
 
-                $logoPath = public_path('img/logoPrincipal.png');
-                $logoWidth = 20;
+                // Logo de la empresa emisora original de esta nota de venta.
+                $logoPath = LogoDocumentoVenta::nota($venta);
+                $medidasLogo = LogoDocumentoVenta::dimensiones($logoPath, 20, 20);
 
-                if (file_exists($logoPath)) {
-                    $pdf->Image($logoPath, $margin, 10, $logoWidth);
+                if ($medidasLogo) {
+                    list($logoWidth, $logoHeight) = $medidasLogo;
+                    try {
+                        $pdf->Image($logoPath, $margin + (20 - $logoWidth) / 2, 10,
+                            $logoWidth, $logoHeight, 'PNG');
+                    } catch (\Throwable $e) {
+                        Log::warning('No se pudo dibujar el logo de la nota de venta en carta.', [
+                            'idventa' => $venta->id
+                        ]);
+                    }
                 }
 
                 $pdf->SetXY($margin, 12);

@@ -8,7 +8,7 @@
     <div class="login-content">
       <!-- Logo -->
       <div class="logo-container">
-        <img src="{{ asset('img/logoPrincipal.png') }}" alt="Logo" class="login-logo">
+        <img src="{{ \App\Services\LogoPrincipalSistema::url() }}" alt="Logo" class="login-logo">
       </div>
 
       <!-- Título -->

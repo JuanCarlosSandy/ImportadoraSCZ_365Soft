@@ -8,7 +8,7 @@
     <meta name="description" content="Sistema Ventas Laravel Vue Js- Compartiendocodigos">
     <meta name="author" content="compartiendocodigos.net">
     <meta name="keyword" content="Sistema ventas Laravel Vue Js, Sistema compras Laravel Vue Js">
-    <link rel="shortcut icon" href="img/logoPrincipal.png">
+    <link rel="shortcut icon" data-logo-principal="favicon" href="{{ \App\Services\LogoPrincipalSistema::url() }}">
     <meta name="userId" content="{{ Auth::check() ? Auth::user()->id : ''}}">
     <title>Broken 365</title>
     <meta name="csrf-token" content="{{ csrf_token() }}">
@@ -37,7 +37,8 @@
                 <span class="navbar-toggler-icon"></span>
             </button>
 
-            <a class="navbar-brand" href="#"></a>
+            <a class="navbar-brand" href="#" data-logo-principal="background"
+                style="background-image: url('{{ \App\Services\LogoPrincipalSistema::url() }}') !important;"></a>
             <button class="navbar-toggler sidebar-toggler d-md-down-none border-0" type="button">
                 <span class="navbar-toggler-icon"></span>
             </button>

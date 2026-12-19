@@ -187,6 +187,7 @@ Route::group(["middleware" => ["auth"]], function () {
         // Route::put('/empresa/activar', 'EmpresaController@activar');
         Route::get("/empresa/selectEmpresa", "EmpresaController@selectEmpresa");
         Route::post("/empresa/actualizar", "EmpresaController@update");
+        Route::post('/empresa/logo-principal', 'EmpresaController@actualizarLogoPrincipal');
         //Rutas de configuracion de trabajo
         // Route::get('/configuracion/saldos-negativos', 'ConfiguracionTrabajoController@obtenerSaldosNegativos');
         Route::get(

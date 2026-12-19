@@ -95,7 +95,12 @@ class ReintentosFacturaSiat
         $r = $res->RespuestaServicioFacturacion ?? null;
         if (!$r) return 'INCIERTA';
         $codigo = (int) ($r->codigoEstado ?? 0);
-        if ($codigo === 908 && !empty($r->transaccion)) return 'VALIDADA';
+        if (
+            in_array($codigo, [690, 908], true) &&
+            ($r->transaccion ?? false) === true
+        ) {
+            return 'VALIDADA';
+        }
         // 924: la factura no existe. Exigir resultado explícito, no inferir de una excepción.
         $codigos = self::codigosMensajes($r);
         if (($codigo === 924 || in_array(924, $codigos, true)) &&

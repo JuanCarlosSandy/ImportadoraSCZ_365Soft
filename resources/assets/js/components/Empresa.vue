@@ -24,7 +24,7 @@
             </h4>
           </div>
 
-          <Button v-if="estadoInputs" icon="pi pi-pencil" :label="mostrarLabel ? 'Editar' : ''"
+          <Button v-if="estadoInputs && empresaSeleccionada" :disabled="isLoading" icon="pi pi-pencil" :label="mostrarLabel ? 'Editar' : ''"
             class="btn-accion-principal btn-sm" @click="estadoCampos" />
 
         </div>
@@ -43,8 +43,8 @@
         </div>
 
         <div class="info-content" :class="{ open: mostrarInfo }">
-          Edite los datos de la empresa y actualice el logo o fondo de login según
-          sea necesario. Recuerde que los campos marcados con (*) son obligatorios.
+          Seleccione la empresa que desea editar. Su logo se guarda de forma independiente.
+          El fondo del login sigue siendo general para todo el sistema.
         </div>
       </div>
 
@@ -67,7 +67,7 @@
               </label>
 
               <Dropdown v-model="empresa_id" :options="arrayEmpresas" optionLabel="nombre" optionValue="id"
-                placeholder="Seleccione una empresa" @change="buscarEmpresaPorId" class="dropdown-full" />
+                placeholder="Seleccione una empresa" :disabled="!estadoInputs || isLoading" @change="buscarEmpresaPorId" class="dropdown-full" />
             </div>
           </div>
         </div>
@@ -169,44 +169,84 @@
           <!-- Sección Logo Principal -->
           <div class="image-card">
             <div class="image-header">
-              <h6>Logo Principal</h6>
-              <span class="image-info">PNG (90% calidad)</span>
+              <h6>Logo de la empresa</h6>
+              <span v-if="empresaSeleccionada" class="image-info">{{ empresaSeleccionada.nombre }} — NIT {{ empresaSeleccionada.nit }}</span>
+              <span v-else class="image-info">Seleccione una empresa</span>
             </div>
             <div class="image-container">
-              <img :src="imagenTemporal || '/img/logoPrincipal.png'" alt="Logo Empresa" class="imagen-preview"
-                @error="handleImageError" />
+              <img v-if="logoVisible && !logoError" :key="logoVisible" :src="logoVisible"
+                alt="Logo de la empresa seleccionada" class="imagen-preview" @error="marcarErrorLogo" />
+              <div v-else class="logo-vacio">
+                <i class="pi pi-image"></i>
+                <span>{{ logoError ? 'No se pudo cargar el logo' : 'Sin logo registrado' }}</span>
+              </div>
             </div>
-            <div v-if="!estadoInputs" class="image-actions">
-              <input ref="inputLogo" type="file" accept="image/*" @change="seleccionarLogo" style="display: none;" />
-              <Button label="Cambiar logo" icon="pi pi-image" class="p-button-outlined p-button-info p-button-sm"
-                style="width: 100%;" @click="abrirSelectorLogo" />
+            <small v-if="empresaSeleccionada && empresaSeleccionada.logo_legacy && !imagenTemporal" class="logo-nota">
+              Logo anterior del sistema. Puedes guardarlo como logo propio sin subirlo otra vez.
+            </small>
+            <small v-if="!estadoInputs && logoFile" class="logo-nota">Archivo pendiente: {{ logoFile.name }}</small>
+            <small v-else-if="!estadoInputs && adoptarLogoActual" class="logo-nota">Se guardará una copia independiente al actualizar.</small>
+            <div v-if="!estadoInputs && empresaSeleccionada" class="image-actions">
+              <input ref="inputLogo" type="file" accept="image/png,image/jpeg,image/webp" @change="seleccionarLogo" style="display: none;" />
+              <Button :label="logoVisible ? 'Cambiar logo' : 'Registrar logo'" icon="pi pi-image" class="p-button-outlined p-button-info p-button-sm"
+                style="width: 100%;" :disabled="isLoading" @click="abrirSelectorLogo" />
             </div>
+            <Button v-if="!estadoInputs && empresaSeleccionada && empresaSeleccionada.logo_legacy && !logoFile"
+              :label="adoptarLogoActual ? 'Logo actual seleccionado' : 'Guardar logo actual como propio'"
+              icon="pi pi-check" class="p-button-outlined p-button-sm mt-2" style="width: 100%;"
+              :disabled="isLoading || adoptarLogoActual" @click="seleccionarLogoActual" />
           </div>
 
           <!-- Sección Imagen de Fondo Login -->
           <div class="image-card">
             <div class="image-header">
-              <h6>Fondo de Login</h6>
-              <span class="image-info">JPG (90% calidad)</span>
+              <h6>Fondo de login general</h6>
+              <span class="image-info">Compartido por las empresas · JPG</span>
             </div>
             <div class="image-container">
-              <img :src="imagenFondoTemporal || '/img/BackLoginFarma.jpg'" alt="Fondo Login" class="imagen-preview"
+              <img :key="fondoVisible" :src="fondoVisible" alt="Fondo Login" class="imagen-preview"
                 @error="handleImageError" />
             </div>
-            <div v-if="!estadoInputs" class="image-actions">
-              <input ref="inputFondo" type="file" accept="image/*" @change="seleccionarFondo" style="display: none;" />
+            <div v-if="!estadoInputs && puedeEditarFondoGlobal" class="image-actions">
+              <input ref="inputFondo" type="file" accept="image/png,image/jpeg,image/webp" @change="seleccionarFondo" style="display: none;" />
               <Button label="Cambiar fondo" icon="pi pi-image" class="p-button-outlined p-button-warning p-button-sm"
-                style="width: 100%;" @click="abrirSelectorFondo" />
+                style="width: 100%;" @click="abrirSelectorFondo" :disabled="isLoading" />
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Identidad visual general: independiente del formulario de empresa. -->
+      <div v-if="puedeEditarFondoGlobal && estadoInputs" class="info-section logo-global-section">
+        <h5 class="section-title">
+          <i class="pi pi-image"></i> Logo principal del sistema
+        </h5>
+        <div class="logo-global-layout">
+          <div class="image-container logo-global-preview">
+            <img v-if="logoPrincipalUrl" :key="logoPrincipalUrl" :src="logoPrincipalUrl"
+              alt="Logo principal actual" class="imagen-preview" />
+          </div>
+          <div class="logo-global-controls">
+            <label class="formulario-field-label">Empresa del logo principal</label>
+            <Dropdown v-model="logoPrincipalSeleccion" :options="arrayEmpresas" optionLabel="nombre"
+              optionValue="id" placeholder="Seleccione una empresa" :disabled="isLoading || !!logoPrincipalError"
+              class="dropdown-full" />
+            <small class="logo-nota" v-if="logoPrincipalError">{{ logoPrincipalError }}</small>
+            <small class="logo-nota" v-else-if="!logoPrincipalSincronizado">
+              El logo principal necesita sincronizarse con la empresa seleccionada actualmente.
+            </small>
+            <small class="logo-nota">Se aplica al login, cabecera y reportes generales. No altera los logos de facturas ni notas de venta.</small>
+            <Button label="Aplicar logo principal" icon="pi pi-check" class="btn-accion-principal btn-sm"
+              :disabled="isLoading || !logoPrincipalSeleccion || !!logoPrincipalError" @click="guardarLogoPrincipal" />
           </div>
         </div>
       </div>
 
       <!-- Botones de Acción -->
       <div class="action-buttons" v-if="!estadoInputs">
-        <Button label="Cancelar" icon="pi pi-times" class="p-button-danger p-button-sm btn-sm" @click="cancelarEdicion"
+        <Button label="Cancelar" icon="pi pi-times" class="p-button-danger p-button-sm btn-sm" @click="cancelarEdicion" :disabled="isLoading"
           style="flex: 1;" />
-        <Button label="Actualizar" icon="pi pi-save" class="btn-accion-principal p-button-sm btn-sm" @click="actualizarEmpresa"
+        <Button label="Actualizar" icon="pi pi-save" class="btn-accion-principal p-button-sm btn-sm" @click="actualizarEmpresa" :disabled="isLoading"
           style="flex: 1;" />
       </div>
     </Panel>
@@ -242,6 +282,16 @@ export default {
   data() {
     return {
       esControlSistema: false,
+      puedeEditarFondoGlobal: false,
+      logoPrincipalSeleccion: null,
+      logoPrincipalUrl: null,
+      logoPrincipalSincronizado: true,
+      logoPrincipalError: null,
+      logoUrl: null,
+      logoError: false,
+      adoptarLogoActual: false,
+      fondoVersion: 0,
+      versionImagenes: 0,
 
       mostrarInfo: false,
       arrayEmpresas: [],
@@ -256,7 +306,6 @@ export default {
       imagenFondoTemporal: null,
       logoFile: null,
       fondoFile: null,
-      empresa_id: 0,
       nombre: "",
       direccion: "",
       telefono: "",
@@ -275,49 +324,130 @@ export default {
       mostrarDivs: false,
     };
   },
+  computed: {
+    logoVisible() {
+      return this.imagenTemporal || this.logoUrl;
+    },
+    fondoVisible() {
+      return this.imagenFondoTemporal || '/img/BackLoginFarma.jpg' +
+        (this.fondoVersion ? '?v=' + this.fondoVersion : '');
+    },
+  },
   methods: {
     buscarEmpresaPorId() {
-
-      const empresa = this.arrayEmpresas.find(
-        e => e.id === this.empresa_id
-      );
-
-      if (empresa) {
-        this.cargarDatosEmpresa(empresa);
+      // Nunca aplicar una imagen pendiente sobre una empresa distinta.
+      if (!this.estadoInputs || this.isLoading) {
+        this.empresa_id = this.empresaSeleccionada ? this.empresaSeleccionada.id : '';
+        return;
       }
+      const empresa = this.arrayEmpresas.find(e => Number(e.id) === Number(this.empresa_id));
+      if (empresa) this.cargarDatosEmpresa(empresa);
     },
     listarEmpresas() {
-      let me = this;
-
-      axios.get('/empresa/listar')
-        .then(function (response) {
-
-          me.arrayEmpresas = response.data.empresas;
-
-          // seleccionar automáticamente la primera
-          if (me.arrayEmpresas.length > 0) {
-
-            me.empresaSeleccionada = me.arrayEmpresas[0];
-            me.esControlSistema = response.data.esControlSistema;
-            me.cargarDatosEmpresa(me.empresaSeleccionada);
+      const idAnterior = this.empresa_id;
+      this.isLoading = true;
+      return axios.get('/empresa/listar')
+        .then(response => {
+          this.arrayEmpresas = response.data.empresas || [];
+          this.esControlSistema = !!response.data.esControlSistema;
+          this.puedeEditarFondoGlobal = !!response.data.puedeEditarFondoGlobal;
+          this.logoPrincipalError = response.data.logo_principal_error || null;
+          this.cargarLogoPrincipal(response.data.logo_principal);
+          const empresa = this.arrayEmpresas.find(e => Number(e.id) === Number(idAnterior)) ||
+            this.arrayEmpresas[0];
+          if (empresa) {
+            this.cargarDatosEmpresa(empresa);
+          } else {
+            this.empresaSeleccionada = null;
+            this.empresa_id = '';
+            this.logoUrl = null;
+            this.limpiarImagenesPendientes();
           }
-
         })
-        .catch(function (error) {
-          console.log(error);
+        .catch(() => {
+          this.toastError('No se pudo cargar el listado de empresas.');
+        })
+        .finally(() => {
+          this.isLoading = false;
         });
     },
+    cargarLogoPrincipal(estado, actualizarVista = false) {
+      if (!estado) return;
+      const opcion = this.arrayEmpresas.find(e => Number(e.id) === Number(estado.idempresa));
+      this.logoPrincipalSeleccion = opcion ? opcion.id : null;
+      this.logoPrincipalUrl = estado.url || null;
+      this.logoPrincipalSincronizado = !!estado.sincronizado;
+      // Actualizar inmediatamente cabeceras e imágenes ya visibles que usan el logo fijo.
+      // Las nuevas cargas deben incluir la versión (ver snippet Blade).
+      if (actualizarVista && this.logoPrincipalUrl && typeof document !== 'undefined') {
+        const nueva = new URL(this.logoPrincipalUrl, window.location.href);
+        document.querySelectorAll('img[src]').forEach(img => {
+          const actual = new URL(img.src, window.location.href);
+          if (actual.origin === nueva.origin && actual.pathname === nueva.pathname) {
+            img.src = nueva.href;
+          }
+        });
+        // La cabecera utiliza el logo como background-image de navbar-brand.
+        // Mantener tamaño, posición y demás reglas CSS de la plantilla.
+        document.querySelectorAll('[data-logo-principal="background"]').forEach(el => {
+          el.style.setProperty('background-image', 'url("' + nueva.href + '")', 'important');
+        });
+        // El favicon está fuera de #app; actualizar también la pestaña actual.
+        document.querySelectorAll('link[data-logo-principal="favicon"]').forEach(el => {
+          el.href = nueva.href;
+        });
+      }
+    },
+    guardarLogoPrincipal() {
+      if (!this.puedeEditarFondoGlobal || !this.estadoInputs || this.isLoading || !this.logoPrincipalSeleccion || this.logoPrincipalError) return;
+      const opcion = this.arrayEmpresas.find(e => Number(e.id) === Number(this.logoPrincipalSeleccion));
+      if (!opcion || !opcion.logo_url) {
+        this.toastWarning('Primero registre el logo de la empresa seleccionada.');
+        return;
+      }
+      this.isLoading = true;
+      return axios.post('/empresa/logo-principal', {idempresa: opcion.id})
+        .then(response => {
+          const datos = response.data || {};
+          if (!datos.success || !datos.logo_principal) throw new Error('Respuesta inesperada.');
+          this.cargarLogoPrincipal(datos.logo_principal, true);
+          // Recargar las empresas: la empresa 1 puede haber adoptado automáticamente el logo anterior.
+          return this.listarEmpresas().then(() => this.toastSuccess('Logo principal actualizado correctamente.'));
+        })
+        .catch(error => {
+          const datos = error.response && error.response.data;
+          this.toastError((datos && datos.message) || 'No se pudo actualizar el logo principal.');
+        })
+        .finally(() => { this.isLoading = false; });
+    },
     cargarDatosEmpresa(empresa) {
-    this.empresa_id = empresa.id;
-    this.nombre = empresa.nombre;
-    this.direccion = empresa.direccion;
-    this.telefono = empresa.telefono;
-    this.email = empresa.email;
-    this.nit = empresa.nit;
-    this.licencia = empresa.licencia;
-    this.razonSocial = empresa.razonSocial;
-    this.token_siat = empresa.token_siat;
-},
+      this.limpiarImagenesPendientes();
+      this.empresaSeleccionada = Object.assign({}, empresa);
+      this.empresa_id = empresa.id;
+      this.nombre = empresa.nombre;
+      this.direccion = empresa.direccion;
+      this.telefono = empresa.telefono;
+      this.email = empresa.email;
+      this.nit = empresa.nit;
+      this.licencia = empresa.licencia;
+      this.razonSocial = empresa.razonSocial || '';
+      this.token_siat = this.esControlSistema ? (empresa.token_siat || '') : '';
+      this.logoUrl = empresa.logo_url || null;
+      this.logoError = false;
+      this.estadoInputs = true;
+    },
+    limpiarImagenesPendientes() {
+      // Invalida lecturas asíncronas de archivos iniciadas para otra selección.
+      this.versionImagenes++;
+      this.logoFile = null;
+      this.adoptarLogoActual = false;
+      this.fondoFile = null;
+      this.imagenTemporal = null;
+      this.imagenFondoTemporal = null;
+      this.logoError = false;
+      if (this.$refs.inputLogo) this.$refs.inputLogo.value = '';
+      if (this.$refs.inputFondo) this.$refs.inputFondo.value = '';
+    },
     toastSuccess(mensaje) {
       this.$toast.add({
         severity: "success",
@@ -357,164 +487,139 @@ export default {
       // Manejo de errores cuando la imagen no se encuentra
       event.target.style.opacity = "0.5";
     },
+    marcarErrorLogo(event) {
+      // Ignorar un evento de error de una imagen de otra empresa ya reemplazada.
+      if (event && event.target && event.target.getAttribute('src') !== this.logoVisible) return;
+      this.logoError = true;
+    },
     abrirSelectorLogo() {
-      this.$refs.inputLogo.click();
+      if (!this.estadoInputs && !this.isLoading && this.$refs.inputLogo) {
+        this.$refs.inputLogo.click();
+      }
     },
     abrirSelectorFondo() {
-      this.$refs.inputFondo.click();
+      if (!this.estadoInputs && !this.isLoading && this.puedeEditarFondoGlobal && this.$refs.inputFondo) {
+        this.$refs.inputFondo.click();
+      }
+    },
+    seleccionarLogoActual() {
+      if (this.estadoInputs || this.isLoading || !this.empresaSeleccionada ||
+          !this.empresaSeleccionada.logo_legacy || this.logoFile) return;
+      this.adoptarLogoActual = true;
+      this.logoError = false;
     },
     seleccionarLogo(event) {
-      const file = event.target.files[0];
-      if (file && file.type.startsWith("image/")) {
-        this.logoFile = file;
-
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          this.imagenTemporal = e.target.result;
-        };
-        reader.readAsDataURL(file);
-      } else {
-        Swal.fire({
-          title: "Error",
-          text: "Selecciona un archivo de imagen válido",
-          icon: "error"
-        });
-      }
+      this.seleccionarImagen(event, 'logo');
     },
     seleccionarFondo(event) {
-      const file = event.target.files[0];
-      if (file && file.type.startsWith("image/")) {
-        this.fondoFile = file;
-
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          this.imagenFondoTemporal = e.target.result;
-        };
-        reader.readAsDataURL(file);
-      } else {
-        Swal.fire({
-          title: "Error",
-          text: "Selecciona un archivo de imagen válido",
-          icon: "error"
-        });
+      this.seleccionarImagen(event, 'fondo');
+    },
+    seleccionarImagen(event, tipo) {
+      if (this.estadoInputs || this.isLoading || !this.empresaSeleccionada) return;
+      if (tipo === 'fondo' && !this.puedeEditarFondoGlobal) return;
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const esLogo = tipo === 'logo';
+      if (esLogo) this.adoptarLogoActual = false;
+      const campoFile = esLogo ? 'logoFile' : 'fondoFile';
+      const campoPreview = esLogo ? 'imagenTemporal' : 'imagenFondoTemporal';
+      const maxMb = esLogo ? 5 : 10;
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > maxMb * 1024 * 1024) {
+        this.toastWarning('Seleccione una imagen PNG, JPG o WebP de hasta ' + maxMb + ' MB.');
+        this[campoFile] = null;
+        this[campoPreview] = null;
+        if (esLogo) this.logoError = false;
+        event.target.value = '';
+        return;
       }
+
+      this[campoFile] = file;
+      this[campoPreview] = null;
+      if (esLogo) this.logoError = false;
+      const empresaId = this.empresa_id;
+      const version = this.versionImagenes;
+      const vigente = () => version === this.versionImagenes &&
+        Number(empresaId) === Number(this.empresa_id) && this[campoFile] === file &&
+        !this.estadoInputs;
+      const reader = new FileReader();
+      reader.onload = e => {
+        if (vigente()) this[campoPreview] = e.target.result;
+      };
+      reader.onerror = () => {
+        if (!vigente()) return;
+        this[campoFile] = null;
+        this[campoPreview] = null;
+        this.toastError('No se pudo leer la imagen seleccionada.');
+      };
+      reader.readAsDataURL(file);
     },
     cancelarEdicion() {
-      this.estadoInputs = true;
-      this.logoFile = null;
-      this.fondoFile = null;
-      this.imagenTemporal = null;
-      this.imagenFondoTemporal = null;
-      //this.datosEmpresa(); // Vuelve a cargar los datos originales desde la base de datos
+      if (this.isLoading) return;
+      const empresa = this.arrayEmpresas.find(e => Number(e.id) === Number(this.empresa_id));
+      if (empresa) this.cargarDatosEmpresa(empresa);
+      else {
+        this.limpiarImagenesPendientes();
+        this.estadoInputs = true;
+      }
     },
     validateEmail() {
       const regex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       this.validEmail = regex.test(this.email);
     },
     estadoCampos() {
-      this.estadoInputs = !this.estadoInputs;
-    },
-    datosEmpresa(idEmpresa = null) {
-      let me = this;
-
-      // si no envían id usa la seleccionada
-      const id = idEmpresa || this.empresa_id;
-
-      axios
-        .get(`/empresa/ver/${id}`)
-        .then(function (response) {
-          var respuesta = response.data;
-
-          console.log("Empresa cargada:", respuesta);
-
-          me.empresa_id = respuesta.empresa.id;
-          me.nombre = respuesta.empresa.nombre;
-          me.direccion = respuesta.empresa.direccion;
-          me.telefono = respuesta.empresa.telefono;
-          me.email = respuesta.empresa.email;
-          me.nit = respuesta.empresa.nit;
-          me.licencia = respuesta.empresa.licencia;
-          me.razonSocial = respuesta.empresa.razonSocial;
-          me.token_siat = respuesta.empresa.token_siat;
-          me.esControlSistema = response.data.esControlSistema;
-        })
-        .catch(function (error) {
-          console.log(error);
-        });
+      if (this.empresaSeleccionada && !this.isLoading) this.estadoInputs = false;
     },
     actualizarEmpresa() {
-      if (this.validarEmpresa()) {
+      if (this.isLoading || this.estadoInputs || !this.empresaSeleccionada) return;
+      if (Number(this.empresaSeleccionada.id) !== Number(this.empresa_id)) {
+        this.toastError('La empresa seleccionada cambió. Cancele y vuelva a editar.');
         return;
       }
-
+      if (this.validarEmpresa()) return;
       this.isLoading = true;
-      const cambioImagenes = this.logoFile !== null || this.fondoFile !== null;
-
-
+      const idGuardado = this.empresaSeleccionada.id;
       const formData = new FormData();
-      formData.append("nombre", this.nombre);
-      formData.append("direccion", this.direccion);
-      formData.append("telefono", this.telefono);
-      formData.append("email", this.email);
-      formData.append("nit", this.nit);
-      formData.append("id", this.empresa_id);
-      formData.append("razonSocial", this.razonSocial);
-      formData.append("token_siat", this.token_siat);
-
-      if (this.logoFile) {
-        formData.append("logo", this.logoFile);
+      formData.append('id', idGuardado);
+      formData.append('nombre', this.nombre);
+      formData.append('direccion', this.direccion);
+      formData.append('telefono', this.telefono);
+      formData.append('email', this.email);
+      formData.append('nit', this.nit);
+      // Solo el usuario de control del sistema envía los campos fiscales restringidos.
+      if (this.esControlSistema) {
+        formData.append('razonSocial', this.razonSocial);
+        formData.append('token_siat', this.token_siat);
       }
+      if (this.logoFile) formData.append('logo', this.logoFile);
+      else if (this.adoptarLogoActual) formData.append('adoptar_logo_actual', '1');
+      if (this.fondoFile && this.puedeEditarFondoGlobal) formData.append('backLoginFarma', this.fondoFile);
 
-      if (this.fondoFile) {
-        formData.append("backLoginFarma", this.fondoFile);
-      }
-
-      axios
-        .post("/empresa/actualizar", formData, {
-          headers: { "Content-Type": "multipart/form-data" },
-        })
-        .then((response) => {
-          this.isLoading = false;
-          if (cambioImagenes) {
-            Swal.fire({
-              title: "Cambios guardados",
-              text: "Para visualizar el nuevo logo o fondo correctamente, es necesario actualizar la página.",
-              icon: "info",
-              showCancelButton: false,
-              confirmButtonColor: "#3085d6",
-              confirmButtonText: "Actualizar página",
-              allowOutsideClick: false,
-              allowEscapeKey: false
-            }).then((result) => {
-              if (result.isConfirmed) {
-                window.location.reload();
-              }
-            });
-          } else {
-            this.estadoInputs = true;
-            this.logoFile = null;
-            this.fondoFile = null;
-
-            const timestamp = new Date().getTime();
-            if (this.imagenTemporal && !this.imagenTemporal.startsWith('data:')) {
-              this.imagenTemporal = this.imagenTemporal.split('?')[0] + '?t=' + timestamp;
-            }
-            if (this.imagenFondoTemporal && !this.imagenFondoTemporal.startsWith('data:')) {
-              this.imagenFondoTemporal = this.imagenFondoTemporal.split('?')[0] + '?t=' + timestamp;
-            }
-
-            this.toastSuccess("Actualización Exitosa");
-            this.datosEmpresa(this.empresa_id);
+      return axios.post('/empresa/actualizar', formData)
+        .then(response => {
+          const datos = response.data || {};
+          const empresa = datos.empresa;
+          if (!datos.success || !empresa || Number(empresa.id) !== Number(idGuardado)) {
+            throw new Error('Respuesta inesperada de la actualización.');
           }
+          const indice = this.arrayEmpresas.findIndex(e => Number(e.id) === Number(idGuardado));
+          if (indice >= 0) this.arrayEmpresas.splice(indice, 1, empresa);
+          this.cargarDatosEmpresa(empresa);
+          this.cargarLogoPrincipal(datos.logo_principal, true);
+          if (datos.fondo_actualizado) this.fondoVersion = Date.now();
+          if (datos.advertencia) this.toastWarning(datos.advertencia);
+          else this.toastSuccess('Empresa actualizada correctamente.');
         })
-        .catch((error) => {
-          console.log(error);
+        .catch(error => {
+          const datos = error.response && error.response.data;
+          let mensaje = (datos && datos.message) || 'No se pudo actualizar la empresa.';
+          if (datos && datos.errors) {
+            const campo = Object.keys(datos.errors)[0];
+            if (campo && datos.errors[campo][0]) mensaje = datos.errors[campo][0];
+          }
+          this.toastError(mensaje);
+        })
+        .finally(() => {
           this.isLoading = false;
-          Swal.fire({
-            title: "Error",
-            text: "Hubo un problema al actualizar",
-            icon: "error"
-          });
         });
     },
     validarEmpresa() {
@@ -571,7 +676,7 @@ export default {
           icon: "warning"
         });
       }
-      if (!this.razonSocial) {
+      if (this.esControlSistema && !this.razonSocial) {
         this.errorMostrarMsjEmpresa.push(
           "La razón social de la empresa no puede estar vacía."
         );
@@ -581,7 +686,7 @@ export default {
           icon: "warning"
         });
       }
-      if (!this.token_siat) {
+      if (this.esControlSistema && !this.token_siat) {
         this.errorMostrarMsjEmpresa.push(
           "El token de facturación no puede estar vacío."
         );
@@ -599,11 +704,19 @@ export default {
     this.handleResize();
     window.addEventListener("resize", this.handleResize);
     this.listarEmpresas();
-    //this.datosEmpresa();
+  },
+  beforeDestroy() {
+    window.removeEventListener("resize", this.handleResize);
+    this.limpiarImagenesPendientes();
   },
 };
 </script>
 <style scoped>
+.logo-global-section { margin: 1rem 0; }
+.logo-global-layout { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+.logo-global-preview { flex: 0 1 180px; min-height: 100px; }
+.logo-global-controls { display: flex; flex-direction: column; gap: .6rem; flex: 1 1 260px; max-width: 520px; }
+
 .required-field {
   display: block;
   font-size: 0.85rem;
@@ -841,6 +954,25 @@ export default {
   height: 100%;
   object-fit: contain;
   padding: 0.5rem;
+}
+
+.logo-vacio {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  color: #6b7280;
+  font-size: 0.9rem;
+}
+.logo-vacio .pi {
+  font-size: 2rem;
+}
+.logo-nota {
+  display: block;
+  color: #6b7280;
+  margin-bottom: 0.6rem;
+  overflow-wrap: anywhere;
 }
 
 .image-actions {
