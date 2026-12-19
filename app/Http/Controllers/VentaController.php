@@ -55,6 +55,7 @@ use App\Services\MovimientoInventarioService;
 use App\Services\CodigosSiatVenta;
 use App\Services\ReintentosFacturaSiat;
 use App\Services\FiltrosEmpresaVenta;
+use App\Services\AnulacionFiscalVenta;
 
 
 use function Ramsey\Uuid\v1;
@@ -2495,6 +2496,11 @@ class VentaController extends Controller
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            if ($venta->tipo_comprobante === 'FACTURA' || Factura::where('idventa', $venta->id)->exists()) {
+                DB::rollBack();
+                return response()->json(['error' => 'Las facturas deben anularse mediante el SIAT.'], 409);
+            }
+
             // Evitar doble anulación.
             if ((string) $venta->estado === '0') {
 
@@ -2713,11 +2719,9 @@ class VentaController extends Controller
         );
     }
 
-    private function reponerInventarioPorAnulacion(Venta $venta)
+    private function prepararReposicionesAnulacion(Venta $venta)
     {
         $idAlmacen = (int) $venta->idalmacen;
-
-        $fechaMovimiento = now()->setTimezone("America/La_Paz");
 
         // ==========================================
         // 1. OBTENER DETALLES DE LA VENTA
@@ -2936,6 +2940,26 @@ class VentaController extends Controller
                 ->firstOrFail();
         }
 
+        // Comprobar que cada artículo y su almacén tienen inventario reponible
+        // antes de realizar cualquier envío fiscal. No escribir aquí.
+        if (!$reposiciones) {
+            throw new \Exception('No se encontraron reposiciones de inventario.');
+        }
+        foreach ($reposiciones as $reposicion) {
+            if ((int) $reposicion['cantidad'] <= 0 ||
+                !Inventario::where('idarticulo', $reposicion['idarticulo'])
+                    ->where('idalmacen', $reposicion['idalmacen'])->lockForUpdate()->first()) {
+                throw new \Exception('No existe un inventario válido para la reposición original.');
+            }
+        }
+        return $reposiciones;
+    }
+
+    private function reponerInventarioPorAnulacion(Venta $venta)
+    {
+        $reposiciones = $this->prepararReposicionesAnulacion($venta);
+        $fechaMovimiento = now()->setTimezone("America/La_Paz");
+
         // ==========================================
         // 7. EJECUTAR REPOSICIONES
         // ==========================================
@@ -3019,7 +3043,7 @@ class VentaController extends Controller
 
             $caja->ventasQR -= $montoQR;
             $caja->ventasContado -= $montoEfectivo;
-            $caja->saldoCaja -= $montoEfectivo;
+            // El saldo físico se ajusta una sola vez según la devolución elegida.
         }
 
         $caja->saldototalventas -= $total;
@@ -3033,6 +3057,8 @@ class VentaController extends Controller
             // Comportamiento por defecto según tipo de pago original
             if ($tipoPago === 1) {
                 $caja->saldoCaja -= $total;
+            } elseif ($tipoPago === 13) {
+                $caja->saldoCaja -= $montoEfectivo;
             }
         }
 
@@ -3372,92 +3398,293 @@ class VentaController extends Controller
         echo json_encode($mensaje, JSON_UNESCAPED_UNICODE);
     }
 
+    // Deshabilitar la antigua mutación por GET, que dependía del usuario activo.
     public function anulacionFactura($cuf, $motivoSeleccionado, $opcionReposicionCaja, $id, $total)
     {
-        $user = Auth::user();
-        list($sucursalOriginal, $empresaOriginal, $puntoOriginal) = $this->contextoOperativo($user, true);
-        $ventaOriginal = Venta::findOrFail($id);
-        $facturaOriginal = Factura::where('idventa', $id)->where('cuf', $cuf)->firstOrFail();
-        $xml = simplexml_load_string($facturaOriginal->productos, 'SimpleXMLElement', LIBXML_NONET);
-        if (!$xml || (int) $ventaOriginal->idsucursal !== (int) $sucursalOriginal->id ||
-            (string) $xml->cabecera->nitEmisor !== (string) $empresaOriginal->nit ||
-            (string) $xml->cabecera->codigoSucursal !== (string) $sucursalOriginal->codigoSucursal ||
-            (string) $xml->cabecera->codigoPuntoVenta !== (string) $puntoOriginal->codigoPuntoVenta) {
-            abort(409, 'Seleccione el NIT, sucursal y punto de venta originales de la factura.');
-        }
-        $this->validarSesionSiatVenta($this->firmaContextoVenta(
-            $user, $sucursalOriginal, $empresaOriginal, $puntoOriginal
-        ));
-        if ((int) $ventaOriginal->estado === 0) abort(409, 'La venta ya se encuentra anulada.');
-        DB::beginTransaction();
-        $codigoPuntoVenta = '';
-        if (!empty($user->idpuntoventa)) {
-            $puntoVenta = PuntoVenta::find($user->idpuntoventa);
-            if ($puntoVenta) {
-                $codigoPuntoVenta = $puntoVenta->codigoPuntoVenta;
+        abort(405, 'Use el nuevo diálogo de anulación de factura. Recargue el sistema.');
+    }
+
+    public function datosAnulacionFactura($id)
+    {
+        $usuario = Auth::user();
+        $identidad = AnulacionFiscalVenta::identidad($id, $usuario);
+        $venta = $identidad['venta'];
+        $factura = $identidad['factura'];
+        $registro = AnulacionFiscalVenta::registro($id);
+        AnulacionFiscalVenta::comprobarRegistro($registro, $identidad);
+        $opciones = AnulacionFiscalVenta::opciones($identidad, $usuario);
+        $seleccion = null;
+        foreach ($opciones as $opcion) {
+            if ($registro && (int) $registro->idpuntoventa_operacion === $opcion['idpuntoventa'] &&
+                (int) $registro->idsucursal_operacion === $opcion['idsucursal']) {
+                $seleccion = $opcion;
+                break;
             }
+            if (!$seleccion && $opcion['original']) $seleccion = $opcion;
         }
 
-        $puntoVenta = $codigoPuntoVenta;
-        $sucursal = $user->sucursal;
-        $empresa = $sucursal->empresas;
-        $codnit = $empresa->nit;
-        $codSucursal = $sucursal->codigoSucursal;
-        $token = $empresa->token_siat;
+        return response()->json([
+            'id' => (int) $venta->id,
+            'numero' => $factura->numeroFactura,
+            'nit' => $identidad['nit'],
+            'empresa' => $identidad['empresa']->razonSocial ?: $identidad['empresa']->nombre,
+            'sucursal_original' => Sucursales::where('id', $venta->idsucursal)->value('nombre'),
+            'codigo_sucursal_original' => $identidad['codigo_sucursal'],
+            'codigo_punto_original' => $identidad['codigo_punto'],
+            'almacen' => DB::table('almacens')->where('id', $venta->idalmacen)->value('nombre_almacen'),
+            'idcaja' => $venta->idcaja,
+            'total' => $venta->total,
+            'idtipo_pago' => (int) $venta->idtipo_pago,
+            'idtipo_venta' => (int) $venta->idtipo_venta,
+            'monto_efectivo' => (int) $venta->idtipo_pago === 1 ? $venta->total : ($venta->monto_efectivo ?? 0),
+            'monto_qr' => (int) $venta->idtipo_pago === 7 ? $venta->total : ($venta->monto_qr ?? 0),
+            'opciones' => $opciones,
+            'seleccion' => $seleccion ? $seleccion['idpuntoventa'] : null,
+            'estado' => $registro ? $registro->estado : null,
+            'motivo' => $registro ? (int) $registro->motivo : null,
+            'reposicion' => $registro ? $registro->reposicion : null,
+            'motivos' => MotivoAnulacion::select('codigo', 'descripcion')->orderBy('codigo')->get(),
+        ]);
+    }
 
-        require_once 'SiatController.php';
-        $siat = new SiatController();
-        $res = $siat->anulacionFactura($cuf, $motivoSeleccionado, $puntoVenta, $codSucursal, $codnit, $token);
+    private function validarClaveFacturaAnulacion(Request $request, $usuario)
+    {
+        if ((int) $usuario->idrol === 4) return;
+        $clave = $request->input('clave');
+        if (!is_string($clave) || $clave === '') abort(403, 'Ingrese la clave administrativa para autorizar la anulación.');
+        // Reutilizar la validación de clave del sistema, ahora también dentro
+        // de la operación real. No confiar en una validación hecha en Vue.
+        $respuesta = app(\App\Http\Controllers\ClaveAdministrativaController::class)->validar($request);
+        $datos = is_array($respuesta) ? $respuesta :
+            (is_object($respuesta) && method_exists($respuesta, 'getData') ? $respuesta->getData(true) : null);
+        if (!is_array($datos) || !in_array($datos['valido'] ?? false, [true, 1, '1'], true)) {
+            abort(403, 'La clave administrativa no es válida.');
+        }
+    }
 
-        if ($res->RespuestaServicioFacturacion->transaccion === true) {
-            $mensaje = $res->RespuestaServicioFacturacion->codigoDescripcion;
+    public function anularFacturaMultiempresa(Request $request, $id)
+    {
+        if (!$request->ajax()) abort(401, 'Acceso no autorizado.');
+        if ($request->header('X-Venta-Contexto')) abort(400, 'Cierre la venta nueva antes de anular.');
+        $request->validate([
+            'accion' => 'required|in:enviar,consultar',
+            'idsucursal_fiscal' => 'required|integer|min:1',
+            'idpuntoventa_fiscal' => 'required|integer|min:1',
+            'motivo' => 'nullable|integer|min:1',
+            'tipo_reposicion' => 'nullable|in:efectivo,qr',
+            'clave' => 'nullable|string',
+        ]);
 
-            $venta = Venta::findOrFail($id);
+        $usuario = Auth::user();
+        // Validar el alcance antes de comprobar una clave o acceder a otro NIT.
+        AnulacionFiscalVenta::identidad($id, $usuario);
+        $this->validarClaveFacturaAnulacion($request, $usuario);
 
-            // ✅ Solo si la transacción fue exitosa, ejecutar la lógica de anulación
-            $ultimaCaja = Caja::where('id', $venta->idcaja)->first();
-
-            if (!$ultimaCaja) {
-                DB::rollBack();
-                return response()->json([
-                    'success' => false,
-                    'mensaje' => 'No se encontró la caja asociada a la venta. No se puede anular la venta.'
-                ], 400);
+        return AnulacionFiscalVenta::conBloqueoVenta($id, function () use ($request, $id, $usuario) {
+            $identidad = AnulacionFiscalVenta::identidad($id, $usuario);
+            $registro = AnulacionFiscalVenta::registro($id);
+            AnulacionFiscalVenta::comprobarRegistro($registro, $identidad);
+            if ((int) $identidad['venta']->estado === 0) {
+                if ($registro && $registro->estado === 'APLICADA') {
+                    return response()->json(['success' => true, 'estado' => 'APLICADA', 'mensaje' => 'La factura ya está anulada. No se repitió la reposición.']);
+                }
+                abort(409, 'La venta ya figura anulada. Revise su estado fiscal antes de modificarla.');
             }
-
-            if ((string) $venta->estado === '0') {
-                DB::rollBack();
-                return response()->json([
-                    'success' => false,
-                    'mensaje' => 'La venta ya se encuentra anulada.'
-                ], 400);
+            if ((int) $identidad['factura']->estado === 0) abort(409, 'Factura local anulada con venta activa; requiere revisión.');
+            list($sucursal, $punto) = AnulacionFiscalVenta::elegir($identidad, $usuario,
+                $request->idsucursal_fiscal, $request->idpuntoventa_fiscal);
+            $empresa = $identidad['empresa'];
+            $firma = $this->firmaContextoVenta($usuario, $sucursal, $empresa, $punto);
+            $claves = ['scuis', 'scufd', 'scodigoControl', 'sdireccion', 'sfechaVigenciaCufd',
+                'venta_siat_contexto', 'venta_cuis_respuesta'];
+            $habitual = [];
+            foreach ($claves as $clave) {
+                if (array_key_exists($clave, $_SESSION)) $habitual[$clave] = $_SESSION[$clave];
             }
+            try {
+                return CodigosSiatVenta::conBloqueo($empresa, $sucursal, $punto,
+                    function () use ($request, $id, $usuario, $identidad, $empresa, $sucursal, $punto, $firma) {
+                        AnulacionFiscalVenta::asegurarBloqueoVenta($id);
+                        // Comprobar nuevamente que la configuración no cambió durante la espera.
+                        $actual = AnulacionFiscalVenta::identidad($id, $usuario);
+                        list($sucActual, $pvActual) = AnulacionFiscalVenta::elegir($actual, $usuario,
+                            $request->idsucursal_fiscal, $request->idpuntoventa_fiscal);
+                        if ($actual['cuf'] !== $identidad['cuf'] ||
+                            !hash_equals($firma, $this->firmaContextoVenta($usuario, $sucActual, $actual['empresa'], $pvActual))) {
+                            abort(409, 'Cambió la identidad fiscal. Abra nuevamente la anulación.');
+                        }
+                        $registro = AnulacionFiscalVenta::registro($id);
+                        AnulacionFiscalVenta::comprobarRegistro($registro, $actual);
+                        if ((int) $actual['venta']->estado === 0) abort(409, 'La venta ya fue anulada.');
+                        if ((int) $actual['factura']->estado === 0) abort(409, 'Factura local anulada; requiere revisión.');
 
-            $this->reponerInventarioPorAnulacion($venta);
+                        $pendiente = $registro && in_array($registro->estado, ['ENVIANDO', 'INCIERTA', 'CONFIRMADA'], true);
+                        if ($request->accion === 'consultar' && !$registro) abort(409, 'No hay una solicitud anterior registrada.');
+                        if ($registro && $registro->estado === 'APLICADA') abort(409, 'La anulación ya fue aplicada; revise el estado local.');
 
-            $venta->estado = '0';
-            $venta->save();
+                        CodigosSiatVenta::cufdBloqueado($empresa, $sucursal, $punto, $firma);
+                        // Consultar siempre antes de enviar; una consulta incierta nunca genera una solicitud.
+                        list($situacion, $codigoConsulta) = AnulacionFiscalVenta::consultar($actual, $sucursal, $punto);
 
-            $this->revertirCajaPorAnulacion($venta, $ultimaCaja, $user, $opcionReposicionCaja, 'factura');
-            $ultimaCaja->save();
+                        if ($pendiente) {
+                            if ($situacion === 'ANULADA') {
+                                AnulacionFiscalVenta::estado($id, 'CONFIRMADA', $codigoConsulta, 'SIAT confirmó la anulación.');
+                                return $this->aplicarAnulacionFiscalLocal($actual, $usuario);
+                            }
+                            if ($registro->estado === 'CONFIRMADA') {
+                                return response()->json(['success' => false, 'estado' => 'CONFIRMADA',
+                                    'mensaje' => 'La anulación anterior fue confirmada, pero la consulta actual no la confirma. Revise el SIAT antes de aplicar movimientos.']);
+                            }
+                            // Si no se confirmó la anulación, solo permitir un nuevo envío tras
+                            // una consulta explícita que confirme que sigue validada y una pausa de seguridad.
+                            if ($situacion === 'VALIDADA' &&
+                                Carbon::parse($registro->enviado_at, 'America/La_Paz')
+                                    ->lte(Carbon::now('America/La_Paz')->subSeconds(60))) {
+                                AnulacionFiscalVenta::estado($id, 'VALIDADA_SIN_ANULAR', $codigoConsulta,
+                                    'SIAT informa que la factura sigue válida. No se reenvió la anulación.');
+                                return response()->json(['success' => false, 'estado' => 'VALIDADA_SIN_ANULAR',
+                                    'mensaje' => 'SIAT indica que la factura sigue válida. No se envió otra solicitud. Confirme de nuevo si aún desea anular.']);
+                            }
+                            AnulacionFiscalVenta::estado($id, 'INCIERTA', $codigoConsulta,
+                                'Anulación pendiente de confirmación del SIAT.');
+                            return response()->json(['success' => false, 'estado' => 'INCIERTA',
+                                'mensaje' => 'No se pudo confirmar la anulación. Espere y consulte nuevamente; no se modificaron caja ni inventario.']);
+                        }
 
-            DB::commit();
+                        if ($situacion === 'ANULADA') {
+                            abort(409, 'Esta factura ya figura anulada en el SIAT sin una solicitud pendiente registrada. Revise la conciliación manual, no duplique la devolución.');
+                        }
+                        if ($situacion !== 'VALIDADA') {
+                            abort(409, 'No se pudo verificar que la factura esté válida. No se envió la anulación.');
+                        }
+                        if ($request->accion === 'consultar') {
+                            return response()->json(['success' => false, 'estado' => $registro->estado,
+                                'mensaje' => 'La factura sigue válida en el SIAT. No se envió una solicitud nueva.']);
+                        }
+                        if (!$request->filled('motivo') || !MotivoAnulacion::where('codigo', $request->motivo)->exists() ||
+                            !in_array($request->tipo_reposicion, ['efectivo', 'qr'], true)) {
+                            abort(422, 'Seleccione motivo de anulación válido y forma de devolución.');
+                        }
 
-            return response()->json([
-                'success' => true,
-                'mensaje' => $mensaje
-            ]);
+                        // Verificar primero caja e inventario, SIN escribir movimientos.
+                        $this->prevalidarAnulacionFiscalLocal($actual, $request->tipo_reposicion);
+                        // Guardar la intención ANTES de la llamada remota. El registro se confirma
+                        // de forma independiente de los movimientos comerciales.
+                        AnulacionFiscalVenta::registrarEnvio($actual, $usuario, $sucursal, $punto,
+                            $request->motivo, $request->tipo_reposicion);
+                        try {
+                            list($estado, $codigo) = AnulacionFiscalVenta::enviar($actual, $sucursal, $punto, $request->motivo);
+                        } catch (\Throwable $e) {
+                            list($estado, $codigo) = ['INCIERTA', 0];
+                        }
 
-        } else {
-            // 🚫 Si la transacción no fue exitosa, no se toca la venta ni la caja
-            $mensaje = $res->RespuestaServicioFacturacion->mensajesList->descripcion ?? 'ANULACION RECHAZADA';
+                        if ($estado === 'CONFIRMADA') {
+                            AnulacionFiscalVenta::estado($id, 'CONFIRMADA', $codigo, 'SIAT confirmó la anulación.');
+                            return $this->aplicarAnulacionFiscalLocal($actual, $usuario);
+                        }
+                        if ($estado === 'RECHAZADA') {
+                            AnulacionFiscalVenta::estado($id, 'RECHAZADA', $codigo,
+                                'SIAT rechazó la solicitud. No se aplicaron movimientos.');
+                            return response()->json(['success' => false, 'estado' => 'RECHAZADA',
+                                'mensaje' => 'SIAT rechazó la anulación (código ' . $codigo . '). No se afectaron caja ni inventario.']);
+                        }
+                        AnulacionFiscalVenta::estado($id, 'INCIERTA', $codigo, 'Respuesta fiscal no concluyente.');
+                        return response()->json(['success' => false, 'estado' => 'INCIERTA',
+                            'mensaje' => 'No se confirmó la respuesta de SIAT. Consulte la anulación antes de reintentar; no se modificaron caja ni inventario.']);
+                    });
+            } finally {
+                // El usuario habitual y la sesión de ventas quedan intactos.
+                foreach ($claves as $clave) {
+                    unset($_SESSION[$clave]);
+                    if (array_key_exists($clave, $habitual)) $_SESSION[$clave] = $habitual[$clave];
+                }
+            }
+        });
+    }
 
-            DB::rollBack();
+    private function validarCajaAnulacionFiscal(Venta $venta, $reposicion)
+    {
+        $caja = Caja::where('id', $venta->idcaja)->lockForUpdate()->first();
+        if (!$caja || (int) $caja->idsucursal !== (int) $venta->idsucursal) {
+            abort(422, 'No se pudo identificar la caja original de la sucursal de la venta.');
+        }
+        $almacen = DB::table('almacens')->where('id', $venta->idalmacen)->first();
+        if (!$almacen || (int) $almacen->sucursal !== (int) $venta->idsucursal) {
+            abort(422, 'No se pudo identificar el almacén original de la sucursal de la venta.');
+        }
+        if (!in_array($reposicion, ['efectivo', 'qr'], true)) abort(422, 'Forma de devolución inválida.');
+        if ((int) $venta->idtipo_venta === 2) {
+            // La lógica anterior solo revierte cuotas de la caja original.
+            // No anular automáticamente créditos con cuotas en otras cajas.
+            if (CuotasCredito::where('idcredito', $venta->id)->whereNotNull('idcaja')
+                ->where('idcaja', '<>', $caja->id)->exists()) {
+                abort(422, 'La venta a crédito tiene cuotas en otras cajas. Requiere revisión antes de anular.');
+            }
+        } elseif ((int) $venta->idtipo_pago === 13) {
+            $efectivo = (float) ($venta->monto_efectivo ?? 0);
+            $qr = (float) ($venta->monto_qr ?? 0);
+            if ($efectivo < 0 || $qr < 0 || abs($efectivo + $qr - (float) $venta->total) > 0.011) {
+                abort(422, 'Los montos originales del pago compuesto no coinciden. Revise la venta antes de anular.');
+            }
+        } elseif (!in_array((int) $venta->idtipo_pago, [1, 2, 7], true)) {
+            abort(422, 'El medio de pago original requiere revisión antes de anular.');
+        }
+        return $caja;
+    }
 
-            return response()->json([
-                'success' => false,
-                'mensaje' => $mensaje
-            ]);
+    private function prevalidarAnulacionFiscalLocal(array $identidad, $reposicion)
+    {
+        try {
+            DB::transaction(function () use ($identidad, $reposicion) {
+                $venta = Venta::where('id', $identidad['venta']->id)->lockForUpdate()->firstOrFail();
+                $factura = Factura::where('id', $identidad['factura']->id)->lockForUpdate()->firstOrFail();
+                if (!in_array((int) $venta->estado, [1, 2], true) || (int) $factura->estado === 0 ||
+                    (int) $factura->idventa !== (int) $venta->id || (string) $factura->cuf !== $identidad['cuf']) {
+                    abort(409, 'Cambió el estado de la venta o factura.');
+                }
+                $this->validarCajaAnulacionFiscal($venta, $reposicion);
+                $this->prepararReposicionesAnulacion($venta);
+            });
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            Log::warning('Anulación: prevalidación local incompleta', ['idventa' => $identidad['venta']->id, 'tipo' => get_class($e)]);
+            abort(422, 'No se pudo validar el historial de inventario original. Revise sus detalles antes de anular.');
+        }
+    }
+
+    private function aplicarAnulacionFiscalLocal(array $identidad, $usuario)
+    {
+        $id = $identidad['venta']->id;
+        try {
+            DB::transaction(function () use ($identidad, $usuario, $id) {
+                $venta = Venta::where('id', $id)->lockForUpdate()->firstOrFail();
+                $registro = DB::table('siat_anulaciones_factura')->where('idventa', $id)->lockForUpdate()->first();
+                AnulacionFiscalVenta::comprobarRegistro($registro, $identidad);
+                if ($registro && $registro->estado === 'APLICADA' && (int) $venta->estado === 0) return;
+                if (!$registro || $registro->estado !== 'CONFIRMADA' || !in_array((int) $venta->estado, [1, 2], true)) {
+                    abort(409, 'La venta no puede conciliarse automáticamente.');
+                }
+                $factura = Factura::where('id', $identidad['factura']->id)->lockForUpdate()->firstOrFail();
+                if ((int) $factura->idventa !== (int) $venta->id || (string) $factura->cuf !== $identidad['cuf'] ||
+                    (int) $factura->estado === 0) abort(409, 'Cambió el documento local.');
+                $caja = $this->validarCajaAnulacionFiscal($venta, $registro->reposicion);
+                $this->reponerInventarioPorAnulacion($venta);
+                $this->revertirCajaPorAnulacion($venta, $caja, $usuario, $registro->reposicion, 'factura');
+                $caja->save();
+                $venta->estado = '0';
+                $venta->save();
+                $factura->estado = 0;
+                $factura->save();
+                AnulacionFiscalVenta::estado($id, 'APLICADA', 905, 'Anulación fiscal aplicada a venta, inventario y caja originales.');
+            });
+            return response()->json(['success' => true, 'estado' => 'APLICADA', 'mensaje' => 'ANULACION CONFIRMADA']);
+        } catch (\Throwable $e) {
+            // El SIAT ya la anuló. La transacción local se revierte completa.
+            // Mantener CONFIRMADA para consultar y completar, nunca volver a enviar.
+            Log::error('Anulación fiscal confirmada pendiente de conciliación local', ['idventa' => $id, 'tipo' => get_class($e)]);
+            return response()->json(['success' => false, 'estado' => 'CONFIRMADA',
+                'mensaje' => 'SIAT confirmó la anulación, pero faltó conciliar la base local. No vuelva a enviar la anulación; revise caja/inventario y use Consultar anulación.']);
         }
     }
 

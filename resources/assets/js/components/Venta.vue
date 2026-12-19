@@ -186,7 +186,7 @@
                     class="p-button-help btn-mini" :title="'Verificar'" />
                   <Button v-if="slotProps.data.idFactura" icon="pi pi-print" @click="imprimirFactura(slotProps.data.idFactura, slotProps.data.correo)"
                     class="p-button-primary btn-mini" :title="'Imprimir'" />
-                  <Button v-if="slotProps.data.idFactura && slotProps.data.estado === '1'" icon="pi pi-trash"
+                  <Button v-if="slotProps.data.idFactura && Number(slotProps.data.estado) === 1" icon="pi pi-trash"
                     @click="solicitarClaveAnulacion('factura', slotProps.data)" class="p-button-danger btn-mini"
                     title="Anular factura" />
                   <!-- Refacturar una venta existente, no registrar otro pago. -->
@@ -1597,50 +1597,65 @@
       </Dialog>
 
       <Dialog :visible.sync="dialogAnularVentaVisible" :modal="true" :closable="false"
-        :containerStyle="{ width: '420px' }">
+        :closeOnEscape="false" :containerStyle="{ width: '520px', maxWidth: '95vw' }">
         <template #header>
-          <h4 class="mb-0">
-            <i class="pi pi-ban text-danger mr-2"></i> Anular Venta
-          </h4>
+          <h4 class="mb-0"><i class="pi pi-ban text-danger mr-2"></i> Anular Factura</h4>
         </template>
-        <div v-if="ventaAnularSeleccionada" class="p-3">
-          <div class="mb-4">
-            <label class="font-weight-bold d-block mb-1">El pago se hizo en:</label>
-            <div v-if="ventaAnularSeleccionada.idtipo_pago === 1">
-              <Tag icon="pi pi-money-bill" severity="success" class="mr-2" value="Efectivo" />
-              <span class="font-weight-bold">
-                {{
-                  (parseFloat(ventaAnularSeleccionada.efectivo_pago || 0) -
-                    parseFloat(ventaAnularSeleccionada.cambio || 0)).toFixed(2)
-                }}
+
+        <div v-if="cargandoAnulacionFiscal" class="p-3 text-center">
+          <i class="pi pi-spin pi-spinner mr-2"></i> Cargando la factura original...
+        </div>
+        <div v-else-if="datosAnulacionFiscal" class="p-3">
+          <div class="contexto-anulacion-fiscal">
+            <strong>{{ datosAnulacionFiscal.empresa }} — NIT {{ datosAnulacionFiscal.nit }}</strong>
+            <div>Factura N° {{ datosAnulacionFiscal.numero }} | Total: {{ datosAnulacionFiscal.total }} Bs</div>
+            <div>Sucursal de emisión: {{ datosAnulacionFiscal.sucursal_original || 'Histórica' }}
+              ({{ datosAnulacionFiscal.codigo_sucursal_original }})</div>
+            <div>Punto de venta de emisión: {{ datosAnulacionFiscal.codigo_punto_original }}</div>
+            <div>Almacén original: {{ datosAnulacionFiscal.almacen || 'Sin identificar' }} | Caja: {{ datosAnulacionFiscal.idcaja }}</div>
+          </div>
+
+          <div v-if="mensajeAnulacionFiscal" class="alert alert-warning mt-2 mb-2">{{ mensajeAnulacionFiscal }}</div>
+
+          <div class="mb-3 mt-3">
+            <label class="font-weight-bold d-block" for="puntoFiscalAnulacion">Sucursal y punto fiscal de anulación (mismo NIT)</label>
+            <select id="puntoFiscalAnulacion" v-model="puntoFiscalAnulacion"
+              :disabled="enviandoAnulacionFiscal" class="p-inputtext p-component p-inputtext-sm input-full">
+              <option :value="null">Seleccione una sucursal y punto de venta</option>
+              <option v-for="opcion in datosAnulacionFiscal.opciones" :key="opcion.idpuntoventa" :value="opcion.idpuntoventa">
+                {{ opcion.sucursal }} ({{ opcion.codigoSucursal }}) — {{ opcion.punto }} (PV {{ opcion.codigoPuntoVenta }}){{ opcion.original ? ' — Original' : '' }}
+              </option>
+            </select>
+            <small v-if="!datosAnulacionFiscal.opciones.length" class="text-danger">
+              No hay puntos de venta activos del NIT emisor. Revise su configuración fiscal.
+            </small>
+            <small v-else-if="opcionAnulacionSeleccionada && !opcionAnulacionSeleccionada.original" class="text-muted">
+              Se usará otro punto del mismo NIT. La caja y el almacén de la venta no cambiarán.
+            </small>
+          </div>
+
+          <div class="mb-3">
+            <label for="motivoFiscalAnulacion" class="font-weight-bold d-block">Motivo de anulación</label>
+            <select id="motivoFiscalAnulacion" v-model="motivoFiscalAnulacion"
+              :disabled="anulacionFiscalPendiente || enviandoAnulacionFiscal" class="p-inputtext p-component p-inputtext-sm input-full">
+              <option :value="null">Seleccione un motivo</option>
+              <option v-for="motivo in datosAnulacionFiscal.motivos" :key="motivo.codigo" :value="Number(motivo.codigo)">
+                {{ motivo.descripcion }}
+              </option>
+            </select>
+          </div>
+
+          <div class="mb-3">
+            <label class="font-weight-bold d-block mb-1">Pago original:</label>
+            <div v-if="Number(datosAnulacionFiscal.idtipo_venta) === 2">Crédito — se revisarán los cobros registrados en la caja original.</div>
+            <div v-else>
+              <span v-if="[1, 13].includes(Number(datosAnulacionFiscal.idtipo_pago))">
+                Efectivo: {{ Number(datosAnulacionFiscal.monto_efectivo).toFixed(2) }} Bs
               </span>
-            </div>
-
-            <div v-else-if="ventaAnularSeleccionada.idtipo_pago === 7">
-              <Tag icon="pi pi-qrcode" severity="info" class="mr-2" value="QR" />
-              <span class="font-weight-bold">
-                {{ ventaAnularSeleccionada.qr_pago || ventaAnularSeleccionada.total }}
+              <span v-if="[7, 13].includes(Number(datosAnulacionFiscal.idtipo_pago))" class="ml-2">
+                QR: {{ Number(datosAnulacionFiscal.monto_qr).toFixed(2) }} Bs
               </span>
-            </div>
-
-            <div v-else-if="ventaAnularSeleccionada.idtipo_pago === 13">
-              <div class="mb-1">
-                <Tag icon="pi pi-money-bill" severity="success" class="mr-2" value="Efectivo" />
-                <span class="font-weight-bold">
-                  {{
-                    (parseFloat(ventaAnularSeleccionada.efectivo_pago || 0) -
-                      parseFloat(ventaAnularSeleccionada.cambio || 0)).toFixed(2)
-                  }}
-                </span>
-              </div>
-              <div>
-                <Tag icon="pi pi-qrcode" severity="info" class="mr-2" value="QR" />
-                <span class="font-weight-bold">{{ ventaAnularSeleccionada.qr_pago }}</span>
-              </div>
-            </div>
-
-            <div v-else class="text-danger">
-              <i class="pi pi-exclamation-triangle mr-2"></i> Tipo de pago desconocido
+              <span v-if="Number(datosAnulacionFiscal.idtipo_pago) === 2">Tarjeta</span>
             </div>
           </div>
 
@@ -1648,24 +1663,32 @@
             <label class="font-weight-bold d-block mb-2">¿Cómo desea reponer caja?</label>
             <div class="form-check mb-2">
               <input type="radio" id="reponerEfectivo" class="form-check-input" value="efectivo"
-                v-model="opcionReposicionCaja" />
+                :disabled="anulacionFiscalPendiente || enviandoAnulacionFiscal" v-model="opcionReposicionCaja" />
               <label for="reponerEfectivo" class="form-check-label">Reposición en Efectivo</label>
             </div>
-
             <div class="form-check">
-              <input type="radio" id="reponerQR" class="form-check-input" value="qr" v-model="opcionReposicionCaja" />
+              <input type="radio" id="reponerQR" class="form-check-input" value="qr"
+                :disabled="anulacionFiscalPendiente || enviandoAnulacionFiscal" v-model="opcionReposicionCaja" />
               <label for="reponerQR" class="form-check-label">Reposición por QR</label>
             </div>
+          </div>
 
-            <div class="mt-2 text-muted" style="font-size: 0.85rem;">
-              Solo puede marcar una opción.
-            </div>
+          <div v-if="Number(idrol) !== 4" class="mb-2">
+            <label for="claveFiscalAnulacion" class="font-weight-bold d-block">Clave administrativa</label>
+            <Password id="claveFiscalAnulacion" v-model="claveFiscalAnulacion" :feedback="false"
+              :toggleMask="true" autocomplete="off" class="input-full" />
           </div>
         </div>
+
         <template #footer>
-          <Button label="Cancelar" icon="pi pi-times" class="p-button-danger"
-            @click="dialogAnularVentaVisible = false" />
-          <Button label="Continuar" icon="pi pi-check" @click="continuarDesactivarVenta" class="p-button-success" />
+          <Button label="Cerrar" icon="pi pi-times" class="p-button-secondary" :disabled="enviandoAnulacionFiscal"
+            @click="cerrarDialogAnulacionFiscal" />
+          <Button :label="anulacionFiscalPendiente ? 'Consultar anulación' : 'Confirmar anulación'" icon="pi pi-check"
+            @click="continuarDesactivarVenta" class="p-button-danger" :loading="enviandoAnulacionFiscal"
+            :disabled="cargandoAnulacionFiscal || enviandoAnulacionFiscal || !datosAnulacionFiscal ||
+              !opcionAnulacionSeleccionada || (Number(idrol) !== 4 && !claveFiscalAnulacion) ||
+              (!anulacionFiscalPendiente && !motivoFiscalAnulacion) ||
+              (datosAnulacionFiscal && datosAnulacionFiscal.estado === 'APLICADA')" />
         </template>
       </Dialog>
 
@@ -2082,6 +2105,14 @@ export default {
       filtroVentasActivo: 'todos',
 
       dialogAnularVentaVisible: false,
+      datosAnulacionFiscal: null,
+      puntoFiscalAnulacion: null,
+      motivoFiscalAnulacion: null,
+      claveFiscalAnulacion: '',
+      mensajeAnulacionFiscal: '',
+      cargandoAnulacionFiscal: false,
+      enviandoAnulacionFiscal: false,
+      versionAnulacionFiscal: 0,
       opcionReposicionCaja: 'efectivo', // 'efectivo' o 'qr'
       ventaAnularSeleccionada: null,
       modalConfirmarEliminarCuota: false,
@@ -2395,6 +2426,16 @@ export default {
     },
   },
   computed: {
+    anulacionFiscalPendiente() {
+      return !!this.datosAnulacionFiscal &&
+        ['ENVIANDO', 'INCIERTA', 'CONFIRMADA'].includes(this.datosAnulacionFiscal.estado);
+    },
+    opcionAnulacionSeleccionada() {
+      if (!this.datosAnulacionFiscal) return null;
+      return (this.datosAnulacionFiscal.opciones || []).find(o =>
+        Number(o.idpuntoventa) === Number(this.puntoFiscalAnulacion)
+      ) || null;
+    },
     sucursalesFiltroEmpresa() {
       if (!this.filtroEmpresa) return this.arraySucursales;
       if (this.filtroEmpresa === 'sin_identificar') {
@@ -2522,6 +2563,7 @@ export default {
       // El administrador puede continuar directamente
       if (this.idrol == 4) {
         if (tipo === 'factura') {
+          this.claveFiscalAnulacion = '';
           this.abrirDialogAnularFactura(venta);
         } else if (tipo === 'venta') {
           this.desactivarVenta(venta.id);
@@ -2569,6 +2611,8 @@ export default {
           const tipo = this.tipoAnulacion;
           const venta = Object.assign({}, this.datosAnulacion);
 
+          // La clave se revalida en el POST de anulación, nunca via URL.
+          this.claveFiscalAnulacion = tipo === 'factura' ? this.claveAnulacion : '';
           this.claveAnulacion = '';
           this.dialogClaveAnulacion = false;
 
@@ -2587,7 +2631,7 @@ export default {
           });
         })
         .catch((error) => {
-          console.error('Error al validar clave:', error);
+          console.error('Error al validar la clave administrativa.');
 
           this.toastError(
             'No se pudo validar la clave administrativa.'
@@ -3598,6 +3642,7 @@ export default {
       this.anularFactura(venta.cuf, opcionReposicionCaja, venta);
     },
     continuarDesactivarVenta() {
+      if (!this.ventaAnularSeleccionada || this.enviandoAnulacionFiscal) return;
       if (!this.opcionReposicionCaja) {
         Swal.fire({
           icon: 'warning',
@@ -4427,88 +4472,120 @@ export default {
         swal('No se pudo verificar', this.mensajeErrorRefacturacion(error), 'warning');
       }
     },
-    abrirDialogAnularFactura(venta) {
+    async abrirDialogAnularFactura(venta) {
+      if (this.enviandoAnulacionFiscal || this.cargandoAnulacionFiscal) return;
       this.ventaAnularSeleccionada = venta;
       this.dialogAnularVentaVisible = true;
+      this.datosAnulacionFiscal = null;
+      this.mensajeAnulacionFiscal = '';
+      this.puntoFiscalAnulacion = null;
+      this.motivoFiscalAnulacion = null;
       this.opcionReposicionCaja = 'efectivo';
+      await this.cargarAnulacionFiscal(venta.id);
     },
-    async anularFactura(cuf, opcionReposicionCaja, venta) {
-      const me = this;
-
-      const confirm = await swal({
-        title: "¿Está seguro de anular la factura?",
-        icon: "warning",
-        showCancelButton: true,
-        confirmButtonColor: "#3085d6",
-        cancelButtonColor: "#d33",
-        confirmButtonText: "Aceptar",
-        cancelButtonText: "Cancelar",
-        buttonsStyling: true,
-        reverseButtons: true,
-      });
-
-      if (!confirm.value) return;
-
+    async cargarAnulacionFiscal(id, preservarSeleccion = false) {
+      const version = ++this.versionAnulacionFiscal;
+      this.cargandoAnulacionFiscal = true;
       try {
-        // 🔄 Activar loading global
-        me.isLoading = true;
-
-        // Obtener motivos
-        const response = await axios.get("/factura/obtenerDatosMotivoAnulacion");
-        me.arrayMotivosAnulacion = response.data.motivo_anulaciones;
-
-        let options = {};
-        me.arrayMotivosAnulacion.forEach((motivo) => {
-          if (motivo && typeof motivo.descripcion !== "undefined") {
-            options[motivo.codigo] = motivo.descripcion;
-          }
-        });
-
-        // 🚫 Detener el loading antes del segundo swal
-        me.isLoading = false;
-
-        const motivoResult = await swal({
-          title: "Seleccione un motivo de anulación",
-          input: "select",
-          inputOptions: options,
-          inputPlaceholder: "Seleccione un motivo",
-          showCancelButton: true,
-          inputValidator: (value) => {
-            return new Promise((resolve, reject) => {
-              if (value !== "") resolve();
-              else reject("Debe seleccionar un motivo");
-            });
-          },
-        });
-
-        if (!motivoResult.value) return;
-
-        // 🔄 Reactivar loading durante la anulación
-        me.isLoading = true;
-
-        const anulacion = await axios.get(
-          `/factura/anular/${cuf}/${motivoResult.value}/${opcionReposicionCaja}/${venta.id}/${venta.total}`
-        );
-
-        const data = anulacion.data;
-
-        // ✅ Detener loading
-        me.isLoading = false;
-
-        if (data.success && data.mensaje === "ANULACION CONFIRMADA") {
-          await swal("FACTURA ANULADA", data.mensaje, "success");
-
-          me.filtroVentasActivo = "todos";
-          me.listarVenta(1, me.buscar, me.criterio);
-
-          me.dialogAnularVentaVisible = false;
-        } else {
-          swal("ANULACION RECHAZADA", data.mensaje || "Respuesta inesperada", "warning");
+        // No usar apiVenta() ni el contexto de una nueva venta.
+        const response = await axios.get(`/venta/${id}/anulacion-factura`);
+        if (version !== this.versionAnulacionFiscal) return;
+        const datos = response.data;
+        if (!datos || !Array.isArray(datos.opciones) || !Array.isArray(datos.motivos)) {
+          throw new Error('Respuesta inválida de anulación.');
+        }
+        const anterior = this.puntoFiscalAnulacion;
+        this.datosAnulacionFiscal = datos;
+        this.puntoFiscalAnulacion = preservarSeleccion &&
+          datos.opciones.some(o => Number(o.idpuntoventa) === Number(anterior))
+          ? anterior : datos.seleccion;
+        if (datos.motivo != null) this.motivoFiscalAnulacion = Number(datos.motivo);
+        if (datos.reposicion) this.opcionReposicionCaja = datos.reposicion;
+        if (this.anulacionFiscalPendiente && !this.mensajeAnulacionFiscal) {
+          this.mensajeAnulacionFiscal = 'Hay una solicitud anterior pendiente. Consulte su estado antes de reenviar.';
         }
       } catch (error) {
-        console.error(error);
-        me.isLoading = false;
-        swal("ERROR", "Ocurrió un error al anular la factura", "error");
+        if (version !== this.versionAnulacionFiscal) return;
+        this.mensajeAnulacionFiscal = this.mensajeErrorRefacturacion(error);
+        this.toastError(this.mensajeAnulacionFiscal);
+      } finally {
+        if (version === this.versionAnulacionFiscal) this.cargandoAnulacionFiscal = false;
+      }
+    },
+    cerrarDialogAnulacionFiscal() {
+      if (this.enviandoAnulacionFiscal) return;
+      this.versionAnulacionFiscal += 1;
+      this.dialogAnularVentaVisible = false;
+      this.cargandoAnulacionFiscal = false;
+      this.datosAnulacionFiscal = null;
+      this.ventaAnularSeleccionada = null;
+      this.puntoFiscalAnulacion = null;
+      this.motivoFiscalAnulacion = null;
+      this.claveFiscalAnulacion = '';
+      this.mensajeAnulacionFiscal = '';
+    },
+    async anularFactura(cuf, opcionReposicionCaja, venta) {
+      if (this.enviandoAnulacionFiscal || this.cargandoAnulacionFiscal || !this.datosAnulacionFiscal) return;
+      const opcion = this.opcionAnulacionSeleccionada;
+      const datos = this.datosAnulacionFiscal;
+      if (!opcion || Number(datos.id) !== Number(venta.id)) {
+        this.toastError('Seleccione un punto fiscal del NIT original.');
+        return;
+      }
+      const consultar = this.anulacionFiscalPendiente;
+      if (!consultar && (!this.motivoFiscalAnulacion || !['efectivo', 'qr'].includes(opcionReposicionCaja))) {
+        this.toastError('Seleccione el motivo y tipo de devolución.');
+        return;
+      }
+      if (Number(this.idrol) !== 4 && !this.claveFiscalAnulacion) {
+        this.toastError('Ingrese la clave administrativa.');
+        return;
+      }
+      this.enviandoAnulacionFiscal = true;
+      let cerrar = false;
+      try {
+        if (!consultar) {
+          const confirm = await swal({
+            title: "¿Está seguro de anular la factura?",
+            text: `Factura N° ${datos.numero} del NIT ${datos.nit}. La caja e inventario originales se revertirán tras la confirmación del SIAT.`,
+            icon: "warning", showCancelButton: true, confirmButtonColor: "#d33",
+            confirmButtonText: "Anular factura", cancelButtonText: "Cancelar"
+          });
+          if (!confirm.value && !confirm.isConfirmed) return;
+        }
+        const response = await axios.post(`/venta/${venta.id}/anulacion-factura`, {
+          accion: consultar ? 'consultar' : 'enviar',
+          idsucursal_fiscal: opcion.idsucursal,
+          idpuntoventa_fiscal: opcion.idpuntoventa,
+          motivo: this.motivoFiscalAnulacion,
+          tipo_reposicion: opcionReposicionCaja,
+          clave: this.claveFiscalAnulacion || undefined
+        });
+        const resultado = response.data;
+        this.mensajeAnulacionFiscal = resultado.mensaje || 'Revise el estado de la solicitud.';
+        if (resultado.success && resultado.estado === 'APLICADA') {
+          this.datosAnulacionFiscal.estado = 'APLICADA';
+          cerrar = true;
+          await this.listarVenta(1, this.buscar, this.criterio);
+          await swal('FACTURA ANULADA', this.mensajeAnulacionFiscal, 'success');
+        } else {
+          // El backend determina si se puede enviar o solo consultar.
+          await this.cargarAnulacionFiscal(venta.id, true);
+          await swal('ESTADO DE ANULACIÓN', this.mensajeAnulacionFiscal, 'warning');
+        }
+      } catch (error) {
+        this.mensajeAnulacionFiscal = this.mensajeErrorRefacturacion(error);
+        // Si hubo una pérdida de conexión, volver a leer el registro persistido
+        // antes de presentar un nuevo botón de envío.
+        if (!error.response || Number(error.response.status) >= 500) {
+          this.datosAnulacionFiscal.estado = 'INCIERTA';
+        }
+        await this.cargarAnulacionFiscal(venta.id, true);
+        await swal('REVISAR ANULACIÓN', this.mensajeAnulacionFiscal, 'warning');
+      } finally {
+        this.claveFiscalAnulacion = '';
+        this.enviandoAnulacionFiscal = false;
+        if (cerrar) this.cerrarDialogAnulacionFiscal();
       }
     },
 
@@ -6430,6 +6507,8 @@ export default {
   beforeDestroy() {
     clearTimeout(this.searchTimeout);
     this.versionConsultaVentas += 1;
+    this.versionAnulacionFiscal += 1;
+    this.claveFiscalAnulacion = '';
     window.removeEventListener("resize", this.handleResize);
     document.removeEventListener("keypress", this.handleKeyPress);
     document.removeEventListener("click", this.handleClickFuera);
@@ -6439,6 +6518,14 @@ export default {
 </script>
 
 <style scoped>
+.contexto-anulacion-fiscal {
+  background: #f6f8fa;
+  border: 1px solid #dfe5ea;
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: .86rem;
+  line-height: 1.6;
+}
 .contexto-venta-activo {
   margin: 8px 0 12px;
   padding: 9px 12px;

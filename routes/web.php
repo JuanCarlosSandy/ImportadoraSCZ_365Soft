@@ -609,6 +609,8 @@ Route::group(["middleware" => ["auth"]], function () {
             "/factura/anular/{cuf}/{motivoSeleccionado}/{opcionReposicionCaja}/{id}/{total}",
             "VentaController@anulacionFactura"
         );
+        Route::get('/venta/{id}/anulacion-factura', 'VentaController@datosAnulacionFactura');
+        Route::post('/venta/{id}/anulacion-factura', 'VentaController@anularFacturaMultiempresa');
         Route::get(
             "/factura/sincronizarActividades",
             "VentaController@sincronizarActividades"
