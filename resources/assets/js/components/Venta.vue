@@ -45,7 +45,7 @@
               <i v-else-if="estadoFactVisual === 'online'" class="pi pi-check" style="font-size: 1em;"></i>
               <i v-else class="pi pi-times" style="font-size: 1em;"></i>
               {{
-                cargandoFactVisual ? 'FACTURACION ONLINE' :
+                cargandoFactVisual ? 'VERIFICANDO SIAT' :
                   (estadoFactVisual === 'online' ? 'FACTURACION ONLINE' : 'FACTURACION OFFLINE')
               }}
             </span>
@@ -53,7 +53,7 @@
           </div>
 
           <div class="field">
-            <Button icon="pi pi-refresh" @click="ejecutarSecuencial" class="p-button-secondary p-button-sm btn-sm-input"
+            <Button icon="pi pi-refresh" @click="ejecutarSecuencial" :disabled="cargandoFactVisual || cambiandoContexto || isLoading" class="p-button-secondary p-button-sm btn-sm-input"
               :title="'Verificar Facturación'" />
           </div>
 
@@ -124,6 +124,13 @@
           </div>
         </div>
 
+        <div v-if="Number(idrol) === 4 && contextoVenta" class="contexto-venta-activo">
+          <strong>Venta en:</strong> {{ contextoVenta.sucursal }} — {{ contextoVenta.empresa }}
+          <span> | NIT {{ contextoVenta.nit }} | PV {{ contextoVenta.codigoPuntoVenta }}</span>
+          <span :class="contextoVenta.cajaAbierta ? 'text-success' : 'text-danger'">
+            | {{ contextoVenta.cajaAbierta ? 'Caja abierta' : 'Caja cerrada' }}
+          </span>
+        </div>
         <div class="toolbar-container" style="margin-top: 0; padding-top: 0;">
           <div class="search-bar">
             <span class="p-input-icon-left">
@@ -133,7 +140,7 @@
             </span>
           </div>
           <div class="toolbar">
-            <Button @click="abrirTipoVenta" :label="mostrarLabel ? 'Nuevo' : ''" icon="pi pi-plus"
+            <Button @click="abrirTipoVenta" :disabled="isLoading || cambiandoContexto || cargandoFactVisual" :label="mostrarLabel ? 'Nuevo' : ''" icon="pi pi-plus"
               class="p-button-secondary p-button-sm btn-sm-input" />
           </div>
         </div>
@@ -528,12 +535,47 @@
     </Panel>
 
     <template>
+      <Dialog v-if="Number(idrol) === 4" :visible.sync="dialogContextoVenta"
+        header="Sucursal de la venta" :modal="true" :closable="!cambiandoContexto"
+        :closeOnEscape="!cambiandoContexto" :containerStyle="{ width: '440px', maxWidth: '95vw' }">
+        <div class="p-fluid">
+          <div class="p-field">
+            <label>Sucursal</label>
+            <Dropdown v-model="sucursalContextoId" :options="sucursalesContexto" optionLabel="nombre"
+              optionValue="id" placeholder="Seleccione sucursal" @change="seleccionarSucursalContexto"
+              :disabled="cambiandoContexto" />
+          </div>
+          <div v-if="sucursalContextoSeleccionada" class="contexto-venta-activo">
+            <strong>{{ sucursalContextoSeleccionada.empresa }}</strong>
+            <div>NIT: {{ sucursalContextoSeleccionada.nit }}</div>
+          </div>
+          <div class="p-field">
+            <label>Punto de venta</label>
+            <Dropdown v-model="puntoContextoId" :options="puntosContexto" optionLabel="nombre"
+              optionValue="id" placeholder="Seleccione punto de venta" :disabled="cambiandoContexto || !sucursalContextoId" />
+          </div>
+          <small>La sucursal y el punto de venta se aplicarán solo a esta venta. Tu asignación habitual no cambiará.</small>
+        </div>
+        <template #footer>
+          <Button label="Cancelar" class="p-button-text" :disabled="cambiandoContexto"
+            @click="dialogContextoVenta = false" />
+          <Button label="Continuar" icon="pi pi-check" :loading="cambiandoContexto"
+            :disabled="cambiandoContexto || !sucursalContextoId || !puntoContextoId"
+            @click="confirmarContextoVenta" />
+        </template>
+      </Dialog>
+
       <Dialog :visible.sync="modal2" :containerStyle="dialogContainerStyle" :modal="true" :closable="false"
         :closeOnEscape="false" class="responsive-dialog">
         <template #header>
           <div class="modal-header">
-            <h5 class="modal-title">Detalle de Venta</h5>
-            <button class="close-button" @click="modal2 = false">
+            <div>
+              <h5 class="modal-title">Detalle de Venta</h5>
+              <small v-if="Number(idrol) === 4 && contextoVenta">
+                {{ contextoVenta.sucursal }} — {{ contextoVenta.empresa }} | NIT {{ contextoVenta.nit }} | PV {{ contextoVenta.codigoPuntoVenta }}
+              </small>
+            </div>
+            <button class="close-button" @click="cancelarFormularioVenta" :disabled="isLoading">
               <i class="pi pi-times"></i>
             </button>
           </div>
@@ -2018,6 +2060,20 @@ export default {
       cuotaAEliminar: null,
       mostrarLabel: true,
       isLoading: false,
+      contextoVenta: null,
+      contextoHabitual: null,
+      siatHabitual: null,
+      almacenHabitual: null,
+      dialogContextoVenta: false,
+      cambiandoContexto: false,
+      sucursalesContexto: [],
+      sucursalContextoId: null,
+      puntoContextoId: null,
+      siatEnProceso: false,
+      siatCufd: '',
+      siatDireccion: '',
+      siatCuis: '',
+
       opcionesPago: [
         { label: "Efectivo", value: "efectivo" },
         { label: "QR", value: "qr" },
@@ -2301,6 +2357,13 @@ export default {
     },
   },
   computed: {
+    sucursalContextoSeleccionada() {
+      return this.sucursalesContexto.find(s => Number(s.id) === Number(this.sucursalContextoId)) || null;
+    },
+    puntosContexto() {
+      return this.sucursalContextoSeleccionada ? this.sucursalContextoSeleccionada.puntos : [];
+    },
+
     mensajeFacturacion() {
       if (this.idrol == 4) {
         return 'Verifique la Facturación. Filtre por sucursal, rango de fechas, número de comprobante, vendedor, cliente y documento del cliente. Ver por factura, recibo o todos. Registre nuevas ventas.';
@@ -2513,7 +2576,7 @@ export default {
       this.isLoading = true;
       this.actualizarFechaHora();
       this.aliasverificacion = this.alias;
-      axios
+      this.apiVenta()
         .post("/qr/generarqr", {
           alias: this.alias,
           monto: this.montoQRCompuesto,
@@ -2602,7 +2665,7 @@ export default {
       }
     },
     verCombosOfertas(id) {
-      axios.get(`/itemcompuesto/${id}`).then((res) => {
+      this.apiVenta().get(`/itemcompuesto/${id}`).then((res) => {
         this.nombreComboActual = res.data.nombre_compuesto || 'Detalle del Combo';
 
         this.productosSeleccionados = (res.data.items || []).map(item => ({
@@ -3381,7 +3444,7 @@ export default {
     },
     async cargarBancos() {
       try {
-        const res = await axios.get('/bancos/selectBancos');
+        const res = await this.apiVenta().get('/bancos/selectBancos');
 
         this.bancos = Array.isArray(res.data)
           ? res.data.map(b => ({
@@ -3640,7 +3703,7 @@ export default {
     },
     verificarEstado() {
       this.isLoading = true;
-      axios
+      this.apiVenta()
         .post("/qr/verificarestado", {
           alias: this.aliasverificacion,
         })
@@ -3658,7 +3721,7 @@ export default {
       this.isLoading = true;
       this.actualizarFechaHora(); // Actualiza el alias siempre antes de generar QR
       this.aliasverificacion = this.alias;
-      axios
+      this.apiVenta()
         .post("/qr/generarqr", {
           alias: this.alias,
           monto: this.calcularTotal,
@@ -3698,7 +3761,175 @@ export default {
         return articulo.precio_costo_unid;
       }
     },
-    abrirTipoVenta() {
+    // Solo las llamadas de esta venta reciben el token. No se modifican los defaults de Axios.
+    apiVenta() {
+      const token = this.contextoVenta && this.contextoVenta.token_contexto;
+      const config = (original) => {
+        const salida = Object.assign({}, original || {});
+        if (token) salida.headers = Object.assign({}, salida.headers || {}, {
+          'X-Venta-Contexto': token
+        });
+        return salida;
+      };
+      return {
+        get: (url, opciones) => axios.get(url, config(opciones)),
+        post: (url, datos, opciones) => axios.post(url, datos, config(opciones)),
+        put: (url, datos, opciones) => axios.put(url, datos, config(opciones)),
+        delete: (url, opciones) => axios.delete(url, config(opciones))
+      };
+    },
+    memorizarSiatHabitual() {
+      this.almacenHabitual = this.selectedAlmacen;
+      this.siatHabitual = {
+        firma: this.contextoVenta ? this.contextoVenta.firma : null,
+        estado: this.estadoFactVisual,
+        cuis: this.siatCuis, cufd: this.siatCufd, direccion: this.siatDireccion
+      };
+    },
+    restaurarContextoHabitual() {
+      if (!this.contextoVenta || !this.contextoVenta.token_contexto) return;
+      const mismo = this.contextoHabitual && this.contextoVenta.firma === this.contextoHabitual.firma;
+      const fiscal = mismo ? {
+        estado: this.estadoFactVisual, cuis: this.siatCuis, cufd: this.siatCufd, direccion: this.siatDireccion
+      } : this.siatHabitual;
+      clearTimeout(this.debounceTimer);
+      clearTimeout(this.buscarTimeout);
+      this.arrayDetalle = [];
+      this.arrayProductos = [];
+      this.arrayArticulo = [];
+      this.arraySeleccionado = [];
+      this.resultadosBusqueda = [];
+      this.mostrarDesplegable = false;
+      this.codigo = '';
+      this.num_comprob = '';
+      this.last_comprobante = '';
+      if (this.contextoHabitual) {
+        this.aplicarContextoVenta(this.contextoHabitual);
+        if (this.arrayAlmacenes.some(a => Number(a.id) === Number(this.almacenHabitual))) {
+          this.selectedAlmacen = this.almacenHabitual;
+          this.idAlmacen = this.almacenHabitual;
+        }
+      } else this.contextoVenta = null;
+      this.estadoFactVisual = fiscal ? fiscal.estado : 'offline';
+      this.siatCuis = fiscal ? fiscal.cuis : '';
+      this.siatCufd = fiscal ? fiscal.cufd : '';
+      this.siatDireccion = fiscal ? fiscal.direccion : '';
+      this.actualizarBadgeSiat('cuis', this.siatCuis ? 'CUIS: ' + this.siatCuis : 'CUIS: Inexistente');
+      this.actualizarBadgeSiat('cufdValor', this.siatCufd);
+      this.actualizarBadgeSiat('direccion', this.siatDireccion);
+      this.siatHabitual = null;
+      this.almacenHabitual = null;
+    },
+    cancelarFormularioVenta() {
+      if (this.isLoading || this.cambiandoContexto) return;
+      this.cerrarModal3();
+      this.cerrarModal2();
+      this.reiniciarFormulario();
+      this.restaurarContextoHabitual();
+    },
+    aplicarContextoVenta(datos) {
+      const mismaSucursal = this.contextoVenta && Number(this.contextoVenta.idsucursal) === Number(datos.idsucursal);
+      const anterior = this.selectedAlmacen;
+      this.contextoVenta = datos;
+      this.idrol = datos.idrol;
+      this.usuarioAutenticado = datos.usuario;
+      this.usuario_autenticado = datos.usuario;
+      this.idsucursalAutenticado = datos.idsucursal;
+      this.puntoVentaAutenticado = datos.codigoPuntoVenta;
+      this.sucursalesContexto = datos.sucursales || [];
+      this.arrayAlmacenes = datos.almacenes || [];
+      this.selectedAlmacen = mismaSucursal && this.arrayAlmacenes.some(a => Number(a.id) === Number(anterior))
+        ? anterior : (this.arrayAlmacenes.length ? this.arrayAlmacenes[0].id : null);
+      this.idAlmacen = this.selectedAlmacen;
+    },
+    async cargarContextoVenta() {
+      const respuesta = await axios.get('/venta/contexto');
+      if (this.contextoVenta && this.contextoVenta.firma !== respuesta.data.firma) {
+        this.estadoFactVisual = 'offline';
+        this.siatCuis = '';
+        this.siatCufd = '';
+        this.siatDireccion = '';
+      }
+      this.contextoHabitual = respuesta.data;
+      this.aplicarContextoVenta(respuesta.data);
+      return respuesta.data;
+    },
+    seleccionarSucursalContexto() {
+      this.puntoContextoId = this.puntosContexto.length === 1 ? this.puntosContexto[0].id : null;
+    },
+    mostrarErrorContexto(error) {
+      const mensaje = error && error.response && error.response.data && error.response.data.message
+        ? error.response.data.message : (error && error.message ? error.message : 'No se pudo cargar la sucursal.');
+      this.$toast.add({ severity: 'error', summary: 'Contexto de venta', detail: mensaje, life: 5000 });
+    },
+    validarContextoParaAbrir() {
+      if (!this.contextoVenta || !this.contextoVenta.cajaAbierta) {
+        throw new Error('Debe abrir la caja de la sucursal seleccionada antes de vender.');
+      }
+      if (!this.arrayAlmacenes.length) {
+        throw new Error('La sucursal seleccionada no tiene almacenes.');
+      }
+    },
+    async abrirTipoVenta() {
+      if (this.isLoading || this.cambiandoContexto || this.modal2 || this.cargandoFactVisual) return;
+      this.cambiandoContexto = true;
+      try {
+        const datos = await this.cargarContextoVenta();
+        if (Number(datos.idrol) === 4) {
+          this.sucursalContextoId = datos.idsucursal;
+          this.puntoContextoId = datos.idpuntoventa;
+          this.dialogContextoVenta = true;
+        } else {
+          this.validarContextoParaAbrir();
+          this.abrirFormularioVenta();
+        }
+      } catch (error) {
+        this.mostrarErrorContexto(error);
+      } finally {
+        this.cambiandoContexto = false;
+      }
+    },
+    async confirmarContextoVenta() {
+      if (Number(this.idrol) !== 4 || this.cambiandoContexto || this.isLoading) return;
+      this.cambiandoContexto = true;
+      try {
+        const respuesta = await axios.post('/venta/cambiar-contexto', {
+          idsucursal: this.sucursalContextoId,
+          idpuntoventa: this.puntoContextoId
+        });
+        if (!respuesta.data.token_contexto) throw new Error('No se recibió el contexto temporal de venta.');
+        this.memorizarSiatHabitual();
+        this.aplicarContextoVenta(respuesta.data);
+        // Invalidar productos y números de la sucursal anterior.
+        clearTimeout(this.debounceTimer);
+        clearTimeout(this.buscarTimeout);
+        this.arrayDetalle = [];
+        this.arrayProductos = [];
+        this.arrayArticulo = [];
+        this.arraySeleccionado = [];
+        this.resultadosBusqueda = [];
+        this.mostrarDesplegable = false;
+        this.codigo = '';
+        this.num_comprob = '';
+        this.last_comprobante = '';
+        await this.$nextTick();
+        this.validarContextoParaAbrir();
+        await this.ejecutarSecuencial();
+        await this.obtenerDatosSesionYComprobante();
+        this.dialogContextoVenta = false;
+        this.abrirFormularioVenta();
+        if (this.estadoFactVisual !== 'online') {
+          this.$toast.add({severity:'warn', summary:'SIAT no disponible',
+            detail:'Puede registrar recibos. Para facturar, actualice los códigos SIAT.', life: 4500});
+        }
+      } catch (error) {
+        this.restaurarContextoHabitual();
+        this.mostrarErrorContexto(error);
+      } finally {
+        this.cambiandoContexto = false;
+      }
+    },
+    abrirFormularioVenta() {
       this.verificarAutorizacionDescuento();
       this.cargarBancos();
       this.modal2 = true;
@@ -3794,106 +4025,69 @@ export default {
 
       this.calcularTotal();
     },
-    async verificarComunicacion() {
-      try {
-        const response = await axios.post("/venta/verificarComunicacion");
-        if (response.data.RespuestaComunicacion.transaccion === true) {
-          document.getElementById("comunicacionSiat").innerHTML =
-            response.data.RespuestaComunicacion.mensajesList.descripcion;
-          document.getElementById("comunicacionSiat").className =
-            "badge bg-success";
-        } else {
-          document.getElementById("comunicacionSiat").innerHTML =
-            "Desconectado";
-          document.getElementById("comunicacionSiat").className =
-            "badge bg-secondary";
-        }
-      } catch (error) {
-        console.log(error);
+    actualizarBadgeSiat(id, texto, clase) {
+      const elemento = document.getElementById(id);
+      if (elemento) {
+        elemento.textContent = texto;
+        if (clase) elemento.className = clase;
       }
     },
-
+    async verificarComunicacion() {
+      const response = await this.apiVenta().post('/venta/verificarComunicacion');
+      const resultado = response.data && response.data.RespuestaComunicacion;
+      if (!resultado || resultado.transaccion !== true) throw new Error('SIAT sin comunicación.');
+      this.actualizarBadgeSiat('comunicacionSiat', 'Conectado', 'badge bg-success');
+    },
     async cuis() {
-      try {
-        const response = await axios.post("/venta/cuis");
-        if (response.data.RespuestaCuis.transaccion === false) {
-          document.getElementById("cuis").innerHTML =
-            "CUIS: " + response.data.RespuestaCuis.codigo;
-          document.getElementById("cuis").className = "badge bg-primary";
-        } else {
-          document.getElementById("cuis").innerHTML = "CUIS: Inexistente";
-          document.getElementById("cuis").className = "badge bg-secondary";
-        }
-      } catch (error) {
-        console.log(error);
-      }
+      const response = await this.apiVenta().post('/venta/cuis', {
+        contexto_venta: this.contextoVenta ? this.contextoVenta.firma : null
+      });
+      const dato = response.data && response.data.RespuestaCuis;
+      if (!dato || !dato.codigo) throw new Error('No se obtuvo CUIS.');
+      this.siatCuis = dato.codigo;
+      this.actualizarBadgeSiat('cuis', 'CUIS: ' + dato.codigo, 'badge bg-primary');
     },
     async cufd() {
-      try {
-        const response = await axios.post("/venta/cufd");
-        console.log("Respuesta Cufd: " + response.data);
-        if (response.data.transaccion != false) {
-          document.getElementById("cufd").innerHTML =
-            "CUFD vigente: " + response.data.fechaVigencia.substring(0, 16);
-          document.getElementById("direccion").innerHTML =
-            response.data.direccion;
-          document.getElementById("cufdValor").innerHTML = response.data.codigo;
-          document.getElementById("cufd").className = "badge bg-info";
-        } else {
-          document.getElementById("cufd").innerHTML = "No existe CUFD vigente";
-          document.getElementById("cufd").className = "badge bg-secondary";
-        }
-      } catch (error) {
-        console.log(error);
+      const response = await this.apiVenta().post('/venta/cufd', {
+        contexto_venta: this.contextoVenta ? this.contextoVenta.firma : null
+      });
+      const dato = response.data;
+      if (!dato || dato.transaccion !== true || !dato.codigo || !dato.fechaVigencia) {
+        throw new Error('No se obtuvo CUFD vigente.');
       }
+      this.siatCufd = dato.codigo;
+      this.siatDireccion = dato.direccion || '';
+      this.actualizarBadgeSiat('cufd', 'CUFD vigente: ' + dato.fechaVigencia.substring(0, 16), 'badge bg-info');
+      this.actualizarBadgeSiat('direccion', this.siatDireccion);
+      this.actualizarBadgeSiat('cufdValor', this.siatCufd);
     },
-
     async ejecutarSecuencial() {
+      if (!this.contextoVenta || this.siatEnProceso) return false;
+      this.siatEnProceso = true;
+      this.cargandoFactVisual = true;
+      this.estadoFactVisual = 'cargando';
+      this.siatCuis = '';
+      this.siatCufd = '';
+      this.siatDireccion = '';
+      this.actualizarBadgeSiat('comunicacionSiat', 'Desconectado', 'badge bg-secondary');
+      this.actualizarBadgeSiat('cuis', 'CUIS: Inexistente', 'badge bg-secondary');
+      this.actualizarBadgeSiat('cufd', 'No existe CUFD vigente', 'badge bg-secondary');
+      this.actualizarBadgeSiat('direccion', 'No hay dirección registrada');
+      this.actualizarBadgeSiat('cufdValor', '');
       try {
-        this.cargandoFactVisual = true;
         await this.verificarComunicacion();
         await this.cuis();
         await this.cufd();
-        this.actualizarEstadoFactVisual();
-      } catch (error) {
-        this.cargandoFactVisual = false;
-        this.estadoFactVisual = 'offline';
-        console.log("Error en la ejecución secuencial:", error);
-      }
-    },
-
-    actualizarEstadoFactVisual() {
-      // Lee los textos actuales de los badges (compatible con JS antiguo)
-      var siatElem = document.getElementById('comunicacionSiat');
-      var cuisElem = document.getElementById('cuis');
-      var cufdElem = document.getElementById('cufd');
-      var direccionElem = document.getElementById('direccion');
-      var siat = siatElem ? siatElem.innerText : '';
-      var cuis = cuisElem ? cuisElem.innerText : '';
-      var cufd = cufdElem ? cufdElem.innerText : '';
-      var direccion = direccionElem ? direccionElem.innerText : '';
-      // Si cualquiera tiene error principal, es OFFLINE
-      var offline = (
-        siat.indexOf('Desconectado') !== -1 ||
-        cuis.indexOf('Inexistente') !== -1 ||
-        cufd.indexOf('No existe') !== -1 ||
-        direccion.indexOf('No hay') !== -1
-      );
-      // Si todos están OK
-      var ok = (
-        siat && cuis && cufd && direccion &&
-        siat.indexOf('Desconectado') === -1 &&
-        cuis.indexOf('Inexistente') === -1 &&
-        cufd.indexOf('No existe') === -1 &&
-        direccion.indexOf('No hay') === -1
-      );
-      this.cargandoFactVisual = false;
-      if (ok) {
         this.estadoFactVisual = 'online';
-      } else if (offline) {
+        return true;
+      } catch (error) {
         this.estadoFactVisual = 'offline';
-      } else {
-        this.estadoFactVisual = 'offline'; // fallback, nunca amarillo
+        this.siatCufd = '';
+        console.error('No se pudo actualizar SIAT para la sucursal activa:', error);
+        return false;
+      } finally {
+        this.cargandoFactVisual = false;
+        this.siatEnProceso = false;
       }
     },
 
@@ -3904,7 +4098,7 @@ export default {
       }
     },
     buscarPromocion(idArticulo) {
-      axios
+      this.apiVenta()
         .get(`/promocion/id?idArticulo=${idArticulo}`)
         .then((response) => {
           this.arrayPromocion = response.data.promocion;
@@ -3914,23 +4108,13 @@ export default {
         });
     },
     async obtenerDatosUsuario() {
-      try {
-        const response = await axios.get("/venta");
-        this.usuarioAutenticado = response.data.usuario.usuario;
-        this.usuario_autenticado = this.usuarioAutenticado;
-        this.idrol = response.data.usuario.idrol;
-        this.idsucursalAutenticado = response.data.usuario.idsucursal;
-        console.log("Obtener Datos Usuario: " + this.idsucursalAutenticado);
-        this.puntoVentaAutenticado = response.data.codigoPuntoVenta;
-      } catch (error) {
-        console.error(error);
-      }
+      return this.cargarContextoVenta();
     },
     async obtenerDatosSesionYComprobante() {
       try {
         const idsucursal = this.idsucursalAutenticado;
         console.log("El idsucursal es: " + idsucursal);
-        const response = await axios.get("/obtener-ultimo-comprobante", {
+        const response = await this.apiVenta().get("/obtener-ultimo-comprobante", {
           params: {
             idsucursal: idsucursal,
           },
@@ -4145,9 +4329,14 @@ export default {
         }
 
         try {
-          const response = await axios.get(
-            `/articulo/buscarArticuloVenta?filtro=${this.codigo}&idalmacen=${this.idAlmacen}`
-          );
+          const firma = this.contextoVenta ? (this.contextoVenta.token_contexto || this.contextoVenta.firma) : null;
+          const almacen = this.idAlmacen;
+          const filtro = this.codigo;
+          const response = await this.apiVenta().get('/articulo/buscarArticuloVenta', {
+            params: { filtro, idalmacen: almacen }
+          });
+          if (!this.contextoVenta || (this.contextoVenta.token_contexto || this.contextoVenta.firma) !== firma ||
+              this.idAlmacen !== almacen || this.codigo !== filtro) return;
           this.resultadosBusqueda = response.data.articulos || [];
 
           this.mostrarDesplegable = this.resultadosBusqueda.length > 0;
@@ -4242,7 +4431,7 @@ export default {
 
     verificarFactura(cuf, numeroFactura) {
       var url =
-        "https://siat.impuestos.gob.bo/consulta/QR?nit=8678007010&cuf=" +
+        "https://pilotosiat.impuestos.gob.bo/consulta/QR?nit=8678007010&cuf=" +
         cuf +
         "&numero=" +
         numeroFactura +
@@ -4547,7 +4736,7 @@ export default {
         };
 
         try {
-          const response = await axios.post(
+          const response = await this.apiVenta().post(
             "/articulo/verificarStockCompuesto",
             {
               idarticulo: data.id,
@@ -4589,7 +4778,7 @@ export default {
 
         try {
 
-          const detalleResponse = await axios.get(
+          const detalleResponse = await this.apiVenta().get(
             `/itemcompuesto/detalle/${data.id}`,
             {
               params: { idalmacen: this.idAlmacen }
@@ -4777,16 +4966,12 @@ export default {
           me.arrayArticulo = [];
           return;
         }
-        var url =
-          "/articulo/listarArticuloVenta?buscar=" +
-          buscar +
-          "&criterio=" +
-          criterio +
-          "&idAlmacen=" +
-          this.idAlmacen;
-        axios
-          .get(url)
+        const firma = this.contextoVenta ? (this.contextoVenta.token_contexto || this.contextoVenta.firma) : null;
+        const almacen = this.idAlmacen;
+        this.apiVenta()
+          .get('/articulo/listarArticuloVenta', { params: { buscar, criterio, idAlmacen: almacen } })
           .then(function (response) {
+            if (!me.contextoVenta || (me.contextoVenta.token_contexto || me.contextoVenta.firma) !== firma || me.idAlmacen !== almacen) return;
             var respuesta = response.data;
             me.arrayArticulo = respuesta.articulos;
           })
@@ -4827,22 +5012,14 @@ export default {
       await this.obtenerAlmacenPredeterminado();
     },
     async obtenerAlmacenPredeterminado() {
-      try {
-        const response = await axios.get("/almacenes/lista");
-        const almacenes = response.data.almacenes;
-
-        if (almacenes.length > 0) {
-          this.arrayAlmacenes = almacenes;
-          this.selectedAlmacen = almacenes[0].id;
-          this.idAlmacen = almacenes[0].id; // <== Esto faltaba
-          console.log("Almacén por defecto:", this.idAlmacen);
-          this.getAlmacenProductos({ value: this.idAlmacen }); // Opcional
-        }
-      } catch (error) {
-        console.error("Error al obtener almacenes:", error);
-      }
+      await this.cargarContextoVenta();
     },
     getAlmacenProductos(event) {
+      if (this.arrayDetalle.length) {
+        this.selectedAlmacen = this.idAlmacen;
+        this.$toast.add({severity:'warn', summary:'Almacén', detail:'Retire los productos antes de cambiar de almacén.', life:3500});
+        return;
+      }
       this.idAlmacen = event.value;
     },
     async validarVenta() {
@@ -4858,7 +5035,7 @@ export default {
         // Si es compuesto, validar stock de los hijos
         if (x.tipo === "itemcompuesto") {
           try {
-            const response = await axios.post(
+            const response = await me.apiVenta().post(
               "/articulo/verificarStockCompuesto",
               {
                 idarticulo: x.idarticulo,
@@ -5040,7 +5217,9 @@ export default {
           if (tipoComprobante === 'FACTURA') {
             me.mostrarDesplegable = false;
             me.modal2 = false;
-            await me.ejecutarSecuencial();
+            if (!(await me.ejecutarSecuencial())) {
+              throw new Error('No hay CUIS/CUFD vigente de la sucursal original.');
+            }
             await me.emitirFactura2(ventaId);
             if (idtipo_venta === 2) {
               //await me.resetearTipoPago(ventaId);
@@ -5325,7 +5504,7 @@ export default {
     async buscarOCrearCliente() {
       try {
         // 🔍 Buscar si existe por documento
-        const response = await axios.get(
+        const response = await this.apiVenta().get(
           `/api/clientes/existe?documento=${this.documento}`
         );
 
@@ -5380,7 +5559,7 @@ export default {
         // =============================
         // ➕ CREAR CLIENTE
         // =============================
-        const nuevoClienteResponse = await axios.post("/cliente/registrar", {
+        const nuevoClienteResponse = await this.apiVenta().post("/cliente/registrar", {
           nombre: this.nombreCliente,
           num_documento: this.documento,
           tipo_documento: this.tipo_documento,
@@ -5399,55 +5578,59 @@ export default {
     },
 
     async registrarVenta(idtipo_pago, idtipo_venta) {
-      if (this.validarVenta()) {
-        try {
-          if (idtipo_venta === 2) {
-            this.primer_precio_cuota = Number(this.recibido);
-          }
-          this.isLoading = true; // Activar loading
-          this.prepararDatosCliente();
-          await this.buscarOCrearCliente();
-          this.idPago = idtipo_pago;
-          this.idtipo_venta = idtipo_venta;
-          if (this.tipo_comprobante === "FACTURA") {
-            await this.obtenerNumeroFactura();
-          } else if (this.tipo_comprobante === "RESIVO") {
-            await this.obtenerDatosSesionYComprobante();
-          }
-
-          const ventaData = this.prepararDatosVenta(idtipo_pago, idtipo_venta);
-          console.log("📤 VentaData enviado:", ventaData);
-          const response = await axios.post("/venta/registrar", ventaData);
-          if (response.data.id > 0) {
-            await this.manejarVentaExitosa(response.data.id); // 🔹 importante: esperar hasta que todo (factura incluida) termine
-          } else {
-            this.manejarErrorVenta(response.data);
-          }
-        } catch (error) {
-          console.error("Error al registrar venta:", error);
-
-          let mensaje = "Ocurrió un error al registrar la venta.";
-
-          if (
-            error &&
-            error.response &&
-            error.response.data &&
-            error.response.data.message
-          ) {
-            mensaje = error.response.data.message;
-          } else if (error && error.message) {
-            mensaje = error.message;
-          }
-
-          this.$toast.add({
-            severity: "error",
-            summary: "Error",
-            detail: mensaje,
-            life: 4000
-          });
-        } finally {
-          this.isLoading = false; // Desactivar loading
+      if (this.isLoading || this.cambiandoContexto) return;
+      this.isLoading = true;
+      try {
+        if (!(await this.validarVenta())) return;
+        if (idtipo_venta === 2) {
+          this.primer_precio_cuota = Number(this.recibido);
         }
+        this.prepararDatosCliente();
+        await this.buscarOCrearCliente();
+        this.idPago = idtipo_pago;
+        this.idtipo_venta = idtipo_venta;
+        if (this.tipo_comprobante === "FACTURA") {
+          if (!(await this.ejecutarSecuencial())) {
+            throw new Error('No hay CUIS/CUFD vigente de esta sucursal. Intente nuevamente o registre un recibo.');
+          }
+          await this.obtenerNumeroFactura();
+        } else if (this.tipo_comprobante === "RESIVO") {
+          await this.obtenerDatosSesionYComprobante();
+        }
+
+        const ventaData = this.prepararDatosVenta(idtipo_pago, idtipo_venta);
+        console.log("📤 VentaData enviado:", ventaData);
+        const response = await this.apiVenta().post("/venta/registrar", ventaData);
+        if (response.data.id > 0) {
+          if (response.data.num_comprobante != null) this.num_comprob = response.data.num_comprobante;
+          await this.manejarVentaExitosa(response.data.id); // 🔹 importante: esperar hasta que todo (factura incluida) termine
+        } else {
+          this.manejarErrorVenta(response.data);
+        }
+      } catch (error) {
+        console.error("Error al registrar venta:", error);
+
+        let mensaje = "Ocurrió un error al registrar la venta.";
+
+        if (
+          error &&
+          error.response &&
+          error.response.data &&
+          error.response.data.message
+        ) {
+          mensaje = error.response.data.message;
+        } else if (error && error.message) {
+          mensaje = error.message;
+        }
+
+        this.$toast.add({
+          severity: "error",
+          summary: "Error",
+          detail: mensaje,
+          life: 4000
+        });
+      } finally {
+        this.isLoading = false;
       }
     },
 
@@ -5499,6 +5682,7 @@ export default {
         total: totalConDescuento,
         saldo_favor_usado: saldoFavor,
         idAlmacen: this.idAlmacen,
+        contexto_venta: this.contextoVenta ? this.contextoVenta.firma : null,
         idtipo_pago,
         idtipo_venta,
         idbanco: this.idbanco ? this.idbanco : null,
@@ -5535,31 +5719,34 @@ export default {
     },
     async manejarVentaExitosa(idVenta) {
       this.listado = 1;
-      this.obtenerDatosUsuario();
       this.cerrarModal3();
+      try {
+        if (this.tipo_comprobante === "RESIVO") {
+          this.cerrarModal2();
 
-      if (this.tipo_comprobante === "RESIVO") {
-        this.cerrarModal2();
+          // Mostrar toast de éxito
+          this.$toast.add({
+            severity: "success",
+            summary: "Venta registrada",
+            detail: "La venta se ha registrado exitosamente.",
+            life: 3000, // duración del toast (3 segundos)
+          });
 
-        // Mostrar toast de éxito
-        this.$toast.add({
-          severity: "success",
-          summary: "Venta registrada",
-          detail: "La venta se ha registrado exitosamente.",
-          life: 3000, // duración del toast (3 segundos)
-        });
+          this.arrayProductos = [];
+          this.reiniciarFormulario();
+          this.resetBanco();
+        } else if (this.tipo_comprobante === "FACTURA") {
+          this.isLoading = true;
+          this.modal2 = false;
+          this.mostrarDesplegable = false;
+          // Usar el mismo CUFD con el que se validó el registro; no pedir otro innecesariamente.
+          await this.emitirFactura(idVenta);
+        }
 
-        this.arrayProductos = [];
-        this.reiniciarFormulario();
-        this.resetBanco();
-      } else if (this.tipo_comprobante === "FACTURA") {
-        this.isLoading = true;
+      } finally {
         this.modal2 = false;
-        this.mostrarDesplegable = false;
-        await this.ejecutarSecuencial();
-        await this.emitirFactura(idVenta);
+        this.restaurarContextoHabitual();
       }
-
       this.filtroVentasActivo = "todos";
       this.listarVenta(1, this.buscar, this.criterio);
     },
@@ -5568,7 +5755,7 @@ export default {
       try {
         this.isLoading = true; // Activar loading
 
-        const response2 = await axios.get(`/api/ventas/${idVentaRecienRegistrada}`);
+        const response2 = await this.apiVenta().get(`/api/ventas/${idVentaRecienRegistrada}`);
         const codigoSucursal = response2.data.codigoSucursal;
 
         const nitEmpresa = response2.data.nit;
@@ -5582,7 +5769,7 @@ export default {
         let me = this;
 
         let idventa = idVentaRecienRegistrada;
-        let numeroFacturaPrueba = String(this.num_comprob);
+        let numeroFacturaPrueba = String(response2.data.venta.num_comprobante);
         console.log("numero de factira CARAJO:", numeroFacturaPrueba);
         let numeroFactura = numeroFacturaPrueba.padStart(5, "0");
         let cuf = "464646464";
@@ -5590,9 +5777,9 @@ export default {
         console.log("hola aaaa: ", this.cufdValor);
         let numeroTarjeta = this.numeroTarjeta;
         console.log("El numero de tarjeta es: " + numeroTarjeta);
-        let cufd = cufdValor.textContent;
+        let cufd = this.siatCufd;
         let direccionValor = document.getElementById("direccion");
-        let direccion = direccionValor.textContent;
+        let direccion = this.siatDireccion;
         var tzoffset = new Date().getTimezoneOffset() * 60000;
         let fechaEmision = new Date(Date.now() - tzoffset)
           .toISOString()
@@ -5609,7 +5796,7 @@ export default {
         let montoDescuentoAdicional = subtotal * (porcentajeDescuento / 100); // monto real
 
         let usuario = this.usuarioAutenticado;
-        let codigoPuntoVenta = this.puntoVentaAutenticado;
+        let codigoPuntoVenta = response2.data.codigoPuntoVenta;
         let montoGiftCard = this.descuentoGiftCard;
         let codigoMetodoPago = 1;
         let montoTotalSujetoIva = montoTotal - this.descuentoGiftCard;
@@ -5622,7 +5809,7 @@ export default {
         console.log("hola monto toal: " + this.calcularTotal.toFixed(2));
 
         try {
-          const response = await axios.get("/factura/obtenerLeyendaAleatoria");
+          const response = await this.apiVenta().get("/factura/obtenerLeyendaAleatoria");
           this.leyendaAl = response.data.descripcionLeyenda;
           console.log("El dato de leyenda llegado es: " + this.leyendaAl);
         } catch (error) {
@@ -5632,7 +5819,7 @@ export default {
 
         try {
           if (tipoDocumentoIdentidad === 5) {
-            const response = await axios.post(
+            const response = await this.apiVenta().post(
               "/factura/verificarNit/" + numeroDocumento
             );
             if (response.data === "NIT ACTIVO") {
@@ -5689,12 +5876,13 @@ export default {
 
         var datos = { factura };
 
-        await axios
+        await this.apiVenta()
           .post("/venta/emitirFactura", {
             factura: datos,
             id_cliente: this.idcliente,
             idventa: idventa,
             cufd: cufd,
+            contexto_venta: this.contextoVenta ? this.contextoVenta.firma : null,
           })
           .then(function (response) {
             var data = response.data;
@@ -5749,7 +5937,7 @@ export default {
               me.opcionPago = "efectivo";
 
               swal("FACTURA RECHAZADA - INTENTE DE NUEVO", data.mensaje, "warning");
-              axios.post('/venta/actualizarEstado', {
+              return me.apiVenta().post('/venta/actualizarEstado', {
                 idventa: idventa,
                 nuevoEstado: 4
               })
@@ -5767,7 +5955,8 @@ export default {
             console.error("Este es el error: " + error);
             me.arrayProductos = [];
             me.codigoExcepcion = 0;
-            swal("INTENTE DE NUEVO - INTENTE DE NUEVO", "Comunicacion con SIAT fallida", "error");
+            swal("No se pudo confirmar la factura", error && error.response && error.response.data && error.response.data.message
+              ? error.response.data.message : "Compruebe el estado en SIAT antes de reintentar.", "error");
             me.mostrarSpinner = false;
             me.idtipo_pago = "";
             me.numeroTarjeta = null;
@@ -5776,7 +5965,7 @@ export default {
             me.idcliente = 0;
             me.metodoPago = "";
             me.opcionPago = "efectivo";
-            axios.post('/venta/actualizarEstado', {
+            return me.apiVenta().post('/venta/actualizarEstado', {
               idventa: idventa,
               nuevoEstado: 4
             })
@@ -5793,7 +5982,7 @@ export default {
         console.error("Error general en emitirFactura:", error);
         swal("ERROR", "Ocurrió un error al emitir la factura", "error");
       } finally {
-        this.isLoading = false; // Desactivar loading
+        // El flujo de alta controla el loading hasta que restaure el contexto.
       }
     },
 
@@ -5804,7 +5993,7 @@ export default {
         const numero = await this.obtenerNumeroPorVenta(idVentaRecienRegistrada);
         if (!numero) return; // por si falla
 
-        const response2 = await axios.get(`/api/ventas/${idVentaRecienRegistrada}`);
+        const response2 = await this.apiVenta().get(`/api/ventas/${idVentaRecienRegistrada}`);
         const venta = response2.data.venta;
         const codigoSucursal = response2.data.codigoSucursal;
 
@@ -5826,9 +6015,9 @@ export default {
         console.log("hola aaaa: ", this.cufdValor);
         let numeroTarjeta = this.numeroTarjeta;
         console.log("El numero de tarjeta es: " + numeroTarjeta);
-        let cufd = cufdValor.textContent;
+        let cufd = this.siatCufd;
         let direccionValor = document.getElementById("direccion");
-        let direccion = direccionValor.textContent;
+        let direccion = this.siatDireccion;
         var tzoffset = new Date().getTimezoneOffset() * 60000;
         let fechaEmision = new Date(Date.now() - tzoffset)
           .toISOString()
@@ -5841,7 +6030,7 @@ export default {
         let montoTotal = Number(this.totalReservaSeleccionada).toFixed(2);
         let descuentoAdicional = Number(this.totaldescuentoseleccionada).toFixed(2);
         let usuario = this.usuarioAutenticado;
-        let codigoPuntoVenta = this.puntoVentaAutenticado;
+        let codigoPuntoVenta = response2.data.codigoPuntoVenta;
         let montoGiftCard = this.descuentoGiftCard;
         let codigoMetodoPago = 1;
         let montoTotalSujetoIva = montoTotal - this.descuentoGiftCard;
@@ -5854,7 +6043,7 @@ export default {
         console.log("hola monto toal: " + this.calcularTotal.toFixed(2));
 
         try {
-          const response = await axios.get("/factura/obtenerLeyendaAleatoria");
+          const response = await this.apiVenta().get("/factura/obtenerLeyendaAleatoria");
           this.leyendaAl = response.data.descripcionLeyenda;
           console.log("El dato de leyenda llegado es: " + this.leyendaAl);
         } catch (error) {
@@ -5864,7 +6053,7 @@ export default {
 
         try {
           if (tipoDocumentoIdentidad === 5) {
-            const response = await axios.post(
+            const response = await this.apiVenta().post(
               "/factura/verificarNit/" + numeroDocumento
             );
             if (response.data === "NIT ACTIVO") {
@@ -5921,12 +6110,13 @@ export default {
 
         var datos = { factura };
 
-        await axios
+        await this.apiVenta()
           .post("/venta/emitirFactura", {
             factura: datos,
             id_cliente: this.idcliente,
             idventa: idventa,
             cufd: cufd,
+            contexto_venta: this.contextoVenta ? this.contextoVenta.firma : null,
           })
           .then(function (response) {
             var data = response.data;
@@ -6136,14 +6326,12 @@ export default {
     },
 
     async obtenerNumeroFactura() {
-      try {
-        const response = await axios.get("/facturas/ultimo-numero");
-        const ultimoNumero = response.data.ultimoNumero;
-        this.num_comprob = ultimoNumero + 1;
-        console.log("el numero factura es: " + this.num_comprob);
-      } catch (error) {
-        console.error("Error al obtener el último número de factura:", error);
+      const response = await this.apiVenta().get('/facturas/ultimo-numero');
+      const ultimoNumero = Number(response.data.ultimoNumero);
+      if (!Number.isSafeInteger(ultimoNumero) || ultimoNumero < 0) {
+        throw new Error('No se pudo obtener el número de factura de la empresa.');
       }
+      this.num_comprob = ultimoNumero + 1;
     },
 
     async obtenerNumeroPorVenta(idventa) {
@@ -6222,7 +6410,7 @@ export default {
       this.telefonoCliente = null;
       this.documento = null;
       this.email = null;
-      this.idAlmacen = 1;
+      this.idAlmacen = this.selectedAlmacen || null;
       this.arrayProductos = [];
       this.descuentoAdicional = "";
       this.arrayDetalle = [];
@@ -6440,7 +6628,7 @@ export default {
       }
 
       this.buscarTimeout = setTimeout(() => {
-        axios
+        this.apiVenta()
           .get(`/api/clientes?documento=${this.documento}`)
           .then((response) => {
             const clientes = Array.isArray(response.data)
@@ -6566,7 +6754,7 @@ export default {
 
     async verificarAutorizacionDescuento() {
       try {
-        const response = await axios.get("/verificar-descuento");
+        const response = await this.apiVenta().get("/verificar-descuento");
         this.puedeDescontar = response.data.puedeDescontar;
       } catch (error) {
         console.error("Error al verificar autorización de descuento:", error);
@@ -6613,16 +6801,18 @@ export default {
     window.addEventListener("keydown", this.handleKeyPress);
     try {
       this.isLoading = true; // Activar loading al iniciar
+      await this.cargarContextoVenta();
       await Promise.all([
         this.ejecutarSecuencial(),
         this.datosConfiguracion(),
-        this.selectAlmacen(),
         this.selectSucursal(),
         this.listarVenta(1, this.buscar, this.criterio),
         this.actualizarFechaHora(),
-        this.ejecutarFlujoCompleto(),
+        this.obtenerDatosSesionYComprobante(),
       ]);
     } catch (error) {
+      this.estadoFactVisual = 'offline';
+      this.cargandoFactVisual = false;
       swal("Error", "Hubo un problema al cargar los datos iniciales", "error");
     } finally {
       this.isLoading = false; // Desactivar loading cuando todo termina
@@ -6642,6 +6832,16 @@ export default {
 </script>
 
 <style scoped>
+.contexto-venta-activo {
+  margin: 8px 0 12px;
+  padding: 9px 12px;
+  border: 1px solid #dfe5ea;
+  border-radius: 6px;
+  font-size: 0.88rem;
+  background: #f6f8fa;
+  color: #263238;
+}
+
 /* RESUMEN DE IMPORTES DE VENTAS */
 .resumen-importes-ventas {
   display: flex;

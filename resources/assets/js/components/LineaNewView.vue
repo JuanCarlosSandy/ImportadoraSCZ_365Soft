@@ -21,6 +21,24 @@
           Filtre el nombre de las categorías, edite y registre nuevas categorías.
         </span>
       </div>
+      <div class="empresa-fiscal-bar">
+        <div class="empresa-fiscal-selector">
+          <label for="empresaSiat">Empresa / NIT</label>
+          <select id="empresaSiat" class="form-control" v-model="idempresa"
+            :disabled="Number(idrol) !== 4 || modal || isLoading"
+            @change="cambiarEmpresa">
+            <option v-for="empresa in arrayEmpresa" :key="empresa.id" :value="Number(empresa.id)">
+              {{ empresa.nombre }} | NIT: {{ empresa.nit }}
+            </option>
+          </select>
+        </div>
+        <div class="empresa-fiscal-resumen">
+          <span><strong>{{ categoriasPendientes }}</strong> pendientes de configurar</span>
+          <Button v-if="Number(idrol) === 4 && nitEmpresa && nitEmpresa !== nitOriginal"
+            label="Copiar coincidencias SIAT" icon="pi pi-copy" class="p-button-info p-button-sm"
+            :disabled="isLoading || !idempresa" @click="copiarCoincidencias" />
+        </div>
+      </div>
       <div class="toolbar-container">
         <div class="search-bar">
           <span class="p-input-icon-left">
@@ -32,7 +50,7 @@
         <div class="toolbar">
           <Button :label="mostrarLabel ? 'Limpiar' : ''" icon="pi pi-refresh" @click="limpiarBusqueda"
             class="p-button-warning p-button-sm btn-sm-input" :title="'Limpiar búsqueda'" />
-          <Button :label="mostrarLabel ? 'Nuevo' : ''" icon="pi pi-plus" @click="abrirModal('categoria', 'registrar')"
+          <Button v-if="puedeEditar" :label="mostrarLabel ? 'Nuevo' : ''" icon="pi pi-plus" @click="abrirModal('categoria', 'registrar')"
             class="p-button-secondary p-button-sm btn-sm-input" :title="'Registrar nueva categoría'" />
           <!--<Button :label="mostrarLabel ? 'Exportar' : ''" icon="pi pi-cloud-download" @click="cargarExcel"
             class="p-button-success p-button-sm" />-->
@@ -43,7 +61,7 @@
         <Column header="Opciones">
           <template #body="slotProps">
             <div class="d-flex align-items-center gap-1">
-              <Button icon="pi pi-pencil" class="p-button-warning btn-mini"
+              <Button v-if="puedeEditar" icon="pi pi-pencil" class="p-button-warning btn-mini"
                 @click="abrirModal('categoria', 'actualizar', slotProps.data)" :title="'Editar categoría'" />
             </div>
           </template>
@@ -60,8 +78,18 @@
             </span>
           </template>
         </Column>
-        <Column field="actividadEconomica" header="Actividad Económica"></Column>
-        <Column field="codigoProductoSin" header="Código Producto SIN"></Column>
+        <Column field="actividadEconomica" header="Actividad Económica">
+          <template #body="slotProps">
+            <span v-if="slotProps.data.actividadEconomica">{{ slotProps.data.actividadEconomica }}</span>
+            <span v-else class="estado-siat-pendiente">Pendiente</span>
+          </template>
+        </Column>
+        <Column field="codigoProductoSin" header="Código Producto SIN">
+          <template #body="slotProps">
+            <span v-if="slotProps.data.codigoProductoSin">{{ slotProps.data.codigoProductoSin }}</span>
+            <span v-else class="estado-siat-pendiente">Pendiente</span>
+          </template>
+        </Column>
 
       </DataTable>
 
@@ -76,6 +104,16 @@
         </template>
 
         <div class="p-fluid form-compact">
+          <div class="empresa-modal-info">
+            <strong>Configuración SIAT: {{ empresaActivaEtiqueta }}</strong>
+            <small>Los datos generales de la categoría se comparten entre las empresas. Los códigos SIAT pertenecen solo a la empresa seleccionada.</small>
+          </div>
+          <div v-if="errorCatalogo" class="error-catalogo">
+            {{ errorCatalogo }}
+            <Button label="Reintentar" icon="pi pi-refresh" class="p-button-text p-button-sm"
+              :disabled="cargandoCatalogo" @click="cargarCatalogos" />
+          </div>
+          <div v-if="cargandoCatalogo" class="catalogo-cargando">Consultando catálogos SIAT...</div>
           <div class="p-field input-container">
             <label for="nombre" class="label-input">
               <span class="text-required">*</span>
@@ -99,10 +137,17 @@
               <span class="text-required">*</span>
               Codigo Actividad Economica
             </label>
-            <select v-model="codigoActividadEconomica" class="form-control" :class="{ 'input-error': codigoActividadEconomicaError }">
-              <option value="0" disabled>Seleccione su Actividad Economica</option>
-              <option v-for="actividadEconomica in arrayActividadEconomica" :value="actividadEconomica.codigoCaeb"
-                v-text="actividadEconomica.descripcion"></option>
+            <select v-model="codigoActividadEconomica" class="form-control"
+              :disabled="cargandoCatalogo || !!errorCatalogo" @change="cambiarActividad"
+              :class="{ 'input-error': codigoActividadEconomicaError }">
+              <option value="" disabled>Seleccione su actividad económica</option>
+              <option v-if="actividadExistenteNoDisponible" :value="String(codigoActividadEconomica)" disabled>
+                {{ codigoActividadEconomica }} - No disponible en el catálogo
+              </option>
+              <option v-for="actividadEconomica in arrayActividadEconomica" :key="actividadEconomica.codigoCaeb"
+                :value="String(actividadEconomica.codigoCaeb)">
+                {{ actividadEconomica.codigoCaeb }} - {{ actividadEconomica.descripcion }}
+              </option>
             </select>
             <small class="p-error error-message" v-if="codigoActividadEconomicaError"><strong>{{ codigoActividadEconomicaError }}</strong></small>
 
@@ -114,14 +159,16 @@
               Codigo Producto SIN
             </label>
 
-            <select v-model="codigoProductoServicio" class="form-control" :disabled="codigoActividadEconomica == 0" :class="{ 'input-error': codigoProductoSinError }">
-              <option value="0" disabled>
-                Seleccione el Codigo Siat
+            <select v-model="codigoProductoServicio" class="form-control"
+              :disabled="!codigoActividadEconomica || cargandoCatalogo || !!errorCatalogo"
+              :class="{ 'input-error': codigoProductoSinError }">
+              <option value="" disabled>Seleccione el código SIN</option>
+              <option v-if="productoExistenteNoDisponible" :value="String(codigoProductoServicio)" disabled>
+                {{ codigoProductoServicio }} - No disponible para esta actividad
               </option>
-
               <option v-for="productoServicio in productosFiltrados" :key="productoServicio.codigoProducto"
-                :value="productoServicio.codigoProducto">
-                {{ productoServicio.descripcionProducto }}
+                :value="String(productoServicio.codigoProducto)">
+                {{ productoServicio.codigoProducto }} - {{ productoServicio.descripcionProducto }}
               </option>
             </select>
             <small class="p-error error-message" v-if="codigoProductoSinError"><strong>{{ codigoProductoSinError }}</strong></small>
@@ -133,9 +180,9 @@
           <Button label="Cancelar" icon="pi pi-times" class="p-button-danger p-button-sm btn-sm"
             @click="cerrarModal()" />
           <Button v-if="tipoAccion === 1" label="Guardar" icon="pi pi-check" class="p-button-success p-button-sm btn-sm"
-            @click="registrarCategoria()" />
+            @click="registrarCategoria()" :disabled="isLoading || cargandoCatalogo || !!errorCatalogo" />
           <Button v-if="tipoAccion === 2" label="Actualizar" icon="pi pi-check"
-            class="p-button-warning p-button-sm btn-sm" @click="actualizarCategoria()" />
+            class="p-button-warning p-button-sm btn-sm" @click="actualizarCategoria()" :disabled="isLoading || cargandoCatalogo || !!errorCatalogo" />
         </template>
       </Dialog>
 
@@ -197,6 +244,16 @@ export default {
       descripcionError: "",
       codigoError: "",
       arrayCategoria: [],
+      arrayEmpresa: [],
+      idempresa: null,
+      nitEmpresa: "",
+      nitOriginal: "8678007010",
+      cargandoCatalogo: false,
+      errorCatalogo: "",
+      secuenciaCatalogo: 0,
+      secuenciaListado: 0,
+      searchTimeout: null,
+      categoria_id: null,
       criterio: "nombre",
       buscar: "",
       modalImportar: 0,
@@ -206,8 +263,8 @@ export default {
       movil: "9",
       arrayProductoServicio: [],
       arrayActividadEconomica: [],
-      codigoActividadEconomica: 0,
-      codigoProductoServicio: 0,
+      codigoActividadEconomica: "",
+      codigoProductoServicio: "",
        codigoProductoSin: "",
       codigoProductoSinError: "",
       codigoActividadEconomicaError: "",
@@ -215,6 +272,25 @@ export default {
     };
   },
   computed: {
+    puedeEditar() {
+      return [1, 4].includes(Number(this.idrol));
+    },
+    empresaActivaEtiqueta() {
+      const empresa = this.arrayEmpresa.find(e => Number(e.id) === Number(this.idempresa));
+      return empresa ? empresa.nombre + " | NIT: " + empresa.nit : "";
+    },
+    categoriasPendientes() {
+      return this.arrayCategoria.filter(c => !c.actividadEconomica || !c.codigoProductoSin ||
+        String(c.actividadEconomica) === "0" || String(c.codigoProductoSin) === "0").length;
+    },
+    actividadExistenteNoDisponible() {
+      return !this.cargandoCatalogo && !!this.codigoActividadEconomica &&
+        !this.arrayActividadEconomica.some(a => String(a.codigoCaeb) === String(this.codigoActividadEconomica));
+    },
+    productoExistenteNoDisponible() {
+      return !this.cargandoCatalogo && !!this.codigoProductoServicio &&
+        !this.productosFiltrados.some(p => String(p.codigoProducto) === String(this.codigoProductoServicio));
+    },
     productosFiltrados() {
       if (!this.codigoActividadEconomica || this.codigoActividadEconomica == 0) {
         return [];
@@ -389,7 +465,8 @@ export default {
         this.isLoading = true;
         let me = this;
 
-        await axios.post("/categoria/registrar", {
+        const respuesta = await axios.post("/categoria/registrar", {
+          idempresa: this.idempresa,
           nombre: this.nombre,
           descripcion: this.descripcion,
           codigoProductoSin: this.codigoProductoServicio,
@@ -400,14 +477,17 @@ export default {
         me.cerrarModal();
         await me.listarCategoria(1, me.buscar, "nombre");
 
-        // 🟢 TOAST DE ÉXITO
-        this.toastSuccess("La categoría fue registrada correctamente.");
+        if (respuesta.data.ya_existia) {
+          this.toastWarning("La categoría ya existe. Edítela para configurar el NIT elegido.");
+        } else {
+          this.toastSuccess("La categoría fue registrada correctamente.");
+        }
 
       } catch (error) {
         console.error(error);
 
         // 🔴 TOAST DE ERROR
-        this.toastError("No se pudo registrar la categoría.");
+        this.toastError(this.mensajeApi(error, "No se pudo registrar la categoría."));
 
       } finally {
         this.isLoading = false;
@@ -427,25 +507,15 @@ export default {
         hasError = true;
       }
 
-      // Validar código SIN
-      if (
-        this.codigoProductoServicio === null ||
-        this.codigoProductoServicio === undefined ||
-        this.codigoProductoServicio == 0 ||
-        String(this.codigoProductoServicio).trim() === ""
-      ) {
-        this.codigoProductoSinError = "El código producto SIN no puede estar vacío.";
+      if (!this.arrayActividadEconomica.some(a => String(a.codigoCaeb) === String(this.codigoActividadEconomica))) {
+        this.codigoActividadEconomicaError = "Seleccione una actividad válida para esta empresa.";
         hasError = true;
       }
-
-      // Validar código actividad económica
-      if (
-        this.codigoActividadEconomica === null ||
-        this.codigoActividadEconomica === undefined ||
-        this.codigoActividadEconomica == 0 ||
-        String(this.codigoActividadEconomica).trim() === ""
-      ) {
-        this.codigoActividadEconomicaError = "El código actividad económica no puede estar vacío.";
+      if (!this.productosFiltrados.some(p => String(p.codigoProducto) === String(this.codigoProductoServicio))) {
+        this.codigoProductoSinError = "Seleccione un producto válido de esta actividad.";
+        hasError = true;
+      }
+      if (this.cargandoCatalogo || this.errorCatalogo || !this.idempresa) {
         hasError = true;
       }
 
@@ -473,6 +543,7 @@ export default {
         let me = this;
 
         await axios.put("/categoria/actualizar", {
+          idempresa: this.idempresa,
           nombre: this.nombre,
           descripcion: this.descripcion,
           codigoProductoSin: this.codigoProductoServicio,
@@ -490,68 +561,110 @@ export default {
         console.error(error);
 
         // 🔴 TOAST DE ERROR
-        this.toastError("No se pudo actualizar la categoría.");
+        this.toastError(this.mensajeApi(error, "No se pudo actualizar la categoría."));
 
       } finally {
         this.isLoading = false;
       }
     },
 
-    listarCategoria(page, buscar, criterio) {
-      let me = this;
-      var url =
-        "/categorianewview?page=" +
-        page +
-        "&buscar=" +
-        buscar +
-        "&criterio=" +
-        criterio;
-      axios
-        .get(url)
-        .then(function (response) {
-          var respuesta = response.data;
-          //consol.log('Linea',respuesta);
-          me.arrayCategoria = respuesta.categorias;
-          me.pagination = respuesta.pagination;
-          // Obtener idrol del usuario
-          if (respuesta.idrol !== undefined) {
-            me.idrol = respuesta.idrol;
-          }
-        })
-        .catch(function (error) {
-          console.log(error);
-        });
+    mensajeApi(error, alternativo) {
+      const respuesta = error.response;
+      if (respuesta && respuesta.data && [401, 403, 404, 422, 502].includes(respuesta.status)) {
+        return respuesta.data.message || alternativo;
+      }
+      return alternativo;
     },
-    consultaProductosServicios() {
-      let me = this;
-      var url = "/categoria/consultaProductosServicios";
-      axios
-        .get(url)
-        .then(function (response) {
-          var respuesta = response.data;
-          me.arrayProductoServicio =
-            respuesta.RespuestaListaProductos.listaCodigos;
-          console.log(respuesta.RespuestaListaProductos.listaCodigos);
-        })
-        .catch(function (error) {
-          console.log(error);
+    async listarCategoria(page, buscar, criterio = "nombre") {
+      const secuencia = ++this.secuenciaListado;
+      try {
+        const response = await axios.get("/categorianewview", {
+          params: { page, buscar, criterio, idempresa: this.idempresa }
         });
-    },
+        if (secuencia !== this.secuenciaListado) return;
 
-    consultaActividadEconomica() {
-      let me = this;
-      var url = "/categoria/consultaActividadEconomica";
-      axios
-        .get(url)
-        .then(function (response) {
-          var respuesta = response.data;
-          me.arrayActividadEconomica =
-            respuesta.RespuestaListaActividades.listaActividades;
-          console.log(respuesta.RespuestaListaActividades.listaActividades);
-        })
-        .catch(function (error) {
-          console.log(error);
+        const respuesta = response.data;
+        this.arrayCategoria = respuesta.categorias || [];
+        this.arrayEmpresa = respuesta.empresas || [];
+        this.idrol = respuesta.idrol;
+        this.idempresa = Number(respuesta.idempresa);
+        this.nitEmpresa = String(respuesta.nit_empresa || "");
+      } catch (error) {
+        if (secuencia !== this.secuenciaListado) return;
+        this.arrayCategoria = [];
+        this.toastError(this.mensajeApi(error, "No se pudieron cargar las categorías."));
+      }
+    },
+    async cambiarEmpresa() {
+      this.arrayCategoria = [];
+      this.nitEmpresa = "";
+      this.arrayActividadEconomica = [];
+      this.arrayProductoServicio = [];
+      ++this.secuenciaCatalogo;
+      this.isLoading = true;
+      try {
+        await this.listarCategoria(1, this.buscar, this.criterio);
+      } finally {
+        this.isLoading = false;
+      }
+    },
+    cambiarActividad() {
+      this.codigoProductoServicio = "";
+      this.codigoProductoSinError = "";
+    },
+    async cargarCatalogos() {
+      const secuencia = ++this.secuenciaCatalogo;
+      this.cargandoCatalogo = true;
+      this.errorCatalogo = "";
+      this.arrayActividadEconomica = [];
+      this.arrayProductoServicio = [];
+
+      try {
+        const params = { idempresa: this.idempresa };
+        const respuestas = await Promise.all([
+          axios.get("/categoria/consultaActividadEconomica", { params }),
+          axios.get("/categoria/consultaProductosServicios", { params }),
+        ]);
+        if (secuencia !== this.secuenciaCatalogo) return;
+        this.arrayActividadEconomica = respuestas[0].data.RespuestaListaActividades.listaActividades || [];
+        this.arrayProductoServicio = respuestas[1].data.RespuestaListaProductos.listaCodigos || [];
+        if (!Array.isArray(this.arrayActividadEconomica) || !Array.isArray(this.arrayProductoServicio)) {
+          throw new Error("Formato de catálogo inválido");
+        }
+      } catch (error) {
+        if (secuencia !== this.secuenciaCatalogo) return;
+        this.errorCatalogo = this.mensajeApi(error, "No se pudieron consultar los catálogos SIAT del NIT elegido.");
+      } finally {
+        if (secuencia === this.secuenciaCatalogo) this.cargandoCatalogo = false;
+      }
+    },
+    async copiarCoincidencias() {
+      if (Number(this.idrol) !== 4 || !this.idempresa || this.nitEmpresa === this.nitOriginal) return;
+      const empresa = this.idempresa;
+      const resultado = await Swal.fire({
+        title: "¿Copiar homologaciones compatibles?",
+        text: "Se copiarán solo las combinaciones completas de actividad y producto válidas en el nuevo catálogo. No se reemplazarán configuraciones existentes.",
+        icon: "question",
+        showCancelButton: true,
+        confirmButtonText: "Copiar coincidencias",
+        cancelButtonText: "Cancelar",
+      });
+      if (!resultado.value) return;
+      this.isLoading = true;
+      try {
+        const respuesta = await axios.post("/categoria/copiarConfiguracionSiat", { idempresa: empresa });
+        const r = respuesta.data;
+        await this.listarCategoria(1, this.buscar, this.criterio);
+        await Swal.fire({
+          title: "Configuraciones copiadas",
+          text: r.copiadas + " copiadas, " + r.ya_configuradas + " ya configuradas y " + r.pendientes + " pendientes de revisión.",
+          icon: "success",
         });
+      } catch (error) {
+        this.toastError(this.mensajeApi(error, "No se pudieron copiar las coincidencias."));
+      } finally {
+        this.isLoading = false;
+      }
     },
     async desactivarCategoria(id) {
       try {
@@ -615,54 +728,35 @@ export default {
         this.isLoading = false; // Desactivar loading
       }
     },
-    abrirModal(modelo, accion, data = []) {
-      
-      // ✅ Validar restricción por rol (Vendedor ID 2)
-      if (accion === "registrar" || accion === "actualizar") {
-        if (this.idrol == 2) {
-          this.toastWarning("Esta acción solo está permitida para Administradores.");
-          return;
-        }
+    abrirModal(modelo, accion, data = {}) {
+      if (!this.puedeEditar || !this.idempresa || modelo !== "categoria") {
+        this.toastWarning("Esta acción solo está permitida para administradores.");
+        return;
       }
-
-      this.consultaProductosServicios();
-      this.consultaActividadEconomica();
-
-      switch (modelo) {
-        case "categoria": {
-          switch (accion) {
-            case "registrar": {
-              this.modal = true;
-              this.tituloModal = "REGISTRAR CATEGORÍA";
-              this.nombre = "";
-              this.descripcion = "";
-              this.codigoProductoServicio = "";
-              this.codigoActividadEconomica = "";
-              this.tipoAccion = 1;
-              break;
-            }
-            case "actualizar": {
-              //console.log(data);
-              this.modal = true;
-              this.tituloModal = "ACTUALIZAR CATEGORÍA";
-              this.tipoAccion = 2;
-              this.categoria_id = data["id"];
-              this.nombre = data["nombre"];
-              this.descripcion = data["descripcion"];
-              this.codigoProductoServicio = data["codigoProductoSin"];
-              this.codigoActividadEconomica = data["actividadEconomica"];
-              break;
-            }
-          }
-        }
-      }
+      this.modal = true;
+      this.nombreError = "";
+      this.descripcionError = "";
+      this.codigoProductoSinError = "";
+      this.codigoActividadEconomicaError = "";
+      this.tipoAccion = accion === "registrar" ? 1 : 2;
+      this.tituloModal = this.tipoAccion === 1 ? "REGISTRAR CATEGORÍA" : "ACTUALIZAR CATEGORÍA";
+      this.categoria_id = this.tipoAccion === 2 ? data.id : null;
+      this.nombre = data.nombre || "";
+      this.descripcion = data.descripcion || "";
+      this.codigoProductoServicio = data.codigoProductoSin ? String(data.codigoProductoSin) : "";
+      this.codigoActividadEconomica = data.actividadEconomica ? String(data.actividadEconomica) : "";
+      this.cargarCatalogos();
     },
     cerrarModal() {
+      ++this.secuenciaCatalogo;
       this.modal = false;
+      this.cargandoCatalogo = false;
+      this.errorCatalogo = "";
       this.tituloModal = "";
       this.nombre = "";
       this.descripcion = "";
       this.codigoProductoServicio = "";
+      this.codigoActividadEconomica = "";
       this.nombreError = "";
       this.descripcionError = "";
       this.codigoProductoSinError = "";
@@ -689,13 +783,36 @@ export default {
       }, 500);
     }
   },
-  beforeUnmount() {
+  beforeDestroy() {
     window.removeEventListener("resize", this.handleResize);
+    if (this.searchTimeout) clearTimeout(this.searchTimeout);
+    ++this.secuenciaCatalogo;
+    ++this.secuenciaListado;
   },
 };
 </script>
 
 <style scoped>
+.empresa-fiscal-bar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: #f6f8fa;
+  border: 1px solid #dfe3e8;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.empresa-fiscal-selector { flex: 1 1 280px; min-width: 200px; }
+.empresa-fiscal-selector label { display: block; font-size: .8rem; font-weight: 600; margin-bottom: 4px; }
+.empresa-fiscal-resumen { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: .83rem; }
+.estado-siat-pendiente { color: #925d00; background: #fff6d9; padding: 3px 7px; border-radius: 4px; font-size: .76rem; }
+.empresa-modal-info { background: #f1f5f9; padding: 10px; margin-bottom: 12px; border-radius: 6px; }
+.empresa-modal-info small { display: block; margin-top: 5px; color: #596777; }
+.error-catalogo { background: #fff1f2; color: #9b1c1c; padding: 9px; margin-bottom: 10px; border-radius: 6px; }
+.catalogo-cargando { color: #475569; font-size: .85rem; margin: 8px 0; }
+
 /* 🔹 Estilo más pequeño para todos los Toasts */
 .p-toast {
   width: 300px !important;

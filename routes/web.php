@@ -108,12 +108,12 @@ Route::group(["middleware" => ["auth"]], function () {
     });
 
     Route::group(["middleware" => ["Vendedor"]], function () {
-        Route::get("/verificar-descuento", "VentaController@verificarDescuento");
+        Route::get("/verificar-descuento", "VentaController@verificarDescuento")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
 
         Route::get("/cliente", "ClienteController@index");
         Route::get("/clienteUbicacion", "ClienteController@indexClientesConSaldoCredito");
         Route::get("/cliente2", "ClienteController@indexConSaldoCredito");
-        Route::post("/cliente/registrar", "ClienteController@store");
+        Route::post("/cliente/registrar", "ClienteController@store")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::put("/cliente/actualizar", "ClienteController@update");
         Route::put("/cliente/desactivar", "ClienteController@desactivar");
         Route::get("/cliente/selectCliente", "ClienteController@selectCliente");
@@ -135,19 +135,20 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get(
             "/articulo/buscarArticuloVenta",
             "ArticuloController@buscarArticuloVenta"
-        );
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::get(
             "/articulo/listarArticuloVenta",
             "ArticuloController@listarArticuloVenta"
-        );
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::get(
             "/articulo/verificarLotes",
             "ArticuloController@verificarLotes"
-        );
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
 
         Route::get("/venta", "VentaController@index");
+        Route::get("/venta/contexto", "VentaController@contextoVenta");
         Route::get("/ventaBuscar", "VentaController@indexBuscar");
-        Route::post("/venta/registrar", "VentaController@store");
+        Route::post("/venta/registrar", "VentaController@store")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::put("/venta/desactivar", "VentaController@desactivar");
         Route::get("/venta/obtenerCabecera", "VentaController@obtenerCabecera");
         Route::get("/venta/obtenerDetalles", "VentaController@obtenerDetalles");
@@ -168,11 +169,11 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get(
             "/api/clientes/existe",
             "ClienteController@verificarExistencia"
-        );
-        Route::get("/verificar-descuento", "VentaController@verificarDescuento");
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::get("/verificar-descuento", "VentaController@verificarDescuento")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
 
-        Route::post("/qr/generarqr", "QrController@generarQr");
-        Route::post("/qr/verificarestado", "QrController@verificarEstado");
+        Route::post("/qr/generarqr", "QrController@generarQr")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::post("/qr/verificarestado", "QrController@verificarEstado")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::post("/enviarWhatsapp", "WhatsappController@enviaReporte");
         Route::get("/ventas-diarias", "VentaController@reporteVentasDiarias");
 
@@ -269,11 +270,11 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get(
             "/articulo/listarArticuloVenta",
             "ArticuloController@listarArticuloVenta"
-        );
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::get(
             "/articulo/buscarArticuloVenta",
             "ArticuloController@buscarArticuloVenta"
-        );
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::get('/venta/filtrar', 'VentaController@indexFiltrar');
         Route::post('/venta/abonar-cuota', 'VentaController@abonarCuota');
 
@@ -315,7 +316,7 @@ Route::group(["middleware" => ["auth"]], function () {
         )->name("provedores.importar");
 
         Route::get("/cliente", "ClienteController@index");
-        Route::post("/cliente/registrar", "ClienteController@store");
+        Route::post("/cliente/registrar", "ClienteController@store")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::put("/cliente/actualizar", "ClienteController@update");
         Route::put("/cliente/desactivar", "ClienteController@desactivar");
         Route::get("/cliente/selectCliente", "ClienteController@selectCliente");
@@ -351,8 +352,10 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get("/articuloAjusteInven", "ArticuloController@indexAjusteInven");
 
         Route::get("/venta", "VentaController@index");
+        Route::get("/venta/contexto", "VentaController@contextoVenta");
+        Route::post("/venta/cambiar-contexto", "VentaController@cambiarContextoVenta");
         Route::get("/venta/offline", "VentaController@ventaOffline");
-        Route::post("/venta/registrar", "VentaController@store");
+        Route::post("/venta/registrar", "VentaController@store")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::put("/venta/desactivar", "VentaController@desactivar");
         Route::get("/venta/obtenerCabecera", "VentaController@obtenerCabecera");
         Route::get("/venta/obtenerDetalles", "VentaController@obtenerDetalles");
@@ -360,22 +363,22 @@ Route::group(["middleware" => ["auth"]], function () {
 
         Route::get('/ventaReporte', 'VentaController@indexRecibo');
         Route::get('/ventaReporteFactura', 'VentaController@indexFactura');
-        Route::post('/venta/actualizarEstado', 'VentaController@actualizarEstado');
+        Route::post('/venta/actualizarEstado', 'VentaController@actualizarEstado')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::get('/ventaselect/{id}', 'VentaController@ventaSelecionada');
-        Route::get('/api/clientes/existe', 'ClienteController@verificarExistencia');
-        Route::get('/api/clientes/existe2', 'ClienteController@verificarExistencia2');
-        Route::put('/venta/cerrarVenta', 'VentaController@cerrarVenta');
+        Route::get('/api/clientes/existe', 'ClienteController@verificarExistencia')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::get('/api/clientes/existe2', 'ClienteController@verificarExistencia2')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::put('/venta/cerrarVenta', 'VentaController@cerrarVenta')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
 
 
         //new
         Route::post(
             "/venta/verificarComunicacion",
             "VentaController@verificarComunicacion"
-        );
-        Route::post("/venta/cuis", "VentaController@cuis");
-        Route::post("/venta/cufd", "VentaController@nuevoCufd");
-        Route::post("/venta/nuevoCufd", "VentaController@nuevoCufd");
-        Route::post("/venta/emitirFactura", "VentaController@emitirFactura");
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::post("/venta/cuis", "VentaController@cuis")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::post("/venta/cufd", "VentaController@nuevoCufd")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::post("/venta/nuevoCufd", "VentaController@nuevoCufd")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::post("/venta/emitirFactura", "VentaController@emitirFactura")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::post(
             "/venta/insertarFactura",
             "VentaController@insertarFactura"
@@ -636,11 +639,11 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get(
             "/factura/obtenerLeyendaAleatoria",
             "FacturaController@obtenerLeyendaAleatoria"
-        );
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::post(
             "/factura/verificarNit/{numeroDocumento}",
             "VentaController@verificarNit"
-        );
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
 
         //--INDUSTRIA--
         //registrar
@@ -673,7 +676,7 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get(
             "/obtener-ultimo-comprobante",
             "VentaController@obtenerUltimoComprobante"
-        );
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
 
         //Obtener último numero de codigoSucursal
         Route::get(
@@ -693,7 +696,7 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::post("/bancos/registrar", "BancoController@store");
         Route::put("/bancos/actualizar", "BancoController@update");
         Route::get("/bancos/select", "BancoController@getAllData");
-        Route::get("/bancos/selectBancos", "BancoController@SelectBancos");
+        Route::get("/bancos/selectBancos", "BancoController@SelectBancos")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::get("/bancos/listar", "BancoController@ListarBancos");
 
         Route::get("/transferencias", "TransferenciaController@index");
@@ -729,7 +732,7 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get("/almacennewview", "AlmacenController@index2");
         Route::post("/almacen/registrar", "AlmacenController@store");
         Route::put("/almacen/editar", "AlmacenController@update");
-        Route::get('/api/ventas/{idventa}', 'VentaController@obtenerVenta');
+        Route::get('/api/ventas/{idventa}', 'VentaController@obtenerVenta')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
 
         Route::get("/almacen/selectAlmacen", "AlmacenController@selectAlmacen");
         Route::get("/almacen/almaceneslista", "AlmacenController@AlmacenesLista");
@@ -855,7 +858,7 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get(
             "/promocion/id",
             "OfertaController@obtenerPromocionPorIdArticulo"
-        );
+        )->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
 
         Route::post(
             "/ofertasespeciales/registrar",
@@ -958,9 +961,9 @@ Route::group(["middleware" => ["auth"]], function () {
             "VentaController@imprimirRemisionCarta"
         );
 
-        Route::delete('/venta/eliminarVenta/{id}', 'VentaController@eliminarVenta');
-        Route::delete('/venta/eliminarVentaFalloSiat/{id}', 'VentaController@eliminarVentaFalloSiat');
-        Route::get('/facturas/ultimo-numero', 'FacturaController@obtenerUltimoNumero');
+        Route::delete('/venta/eliminarVenta/{id}', 'VentaController@eliminarVenta')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::delete('/venta/eliminarVentaFalloSiat/{id}', 'VentaController@eliminarVentaFalloSiat')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::get('/facturas/ultimo-numero', 'VentaController@obtenerUltimoNumeroFactura')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::get('/ventas/{idventa}/num-comprobante', 'FacturaController@obtenerNumeroPorVenta');
 
         //VARIABLES TEMPORALES
@@ -1010,7 +1013,7 @@ Route::group(["middleware" => ["auth"]], function () {
         );
 
         //BUSCAR CLIENTE
-        Route::get("/api/clientes", "ClienteController@buscarPorDocumento");
+        Route::get("/api/clientes", "ClienteController@buscarPorDocumento")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
 
         Route::get(
             "/ingreso/generar-nota-ingreso/{id}",
@@ -1044,10 +1047,10 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get("/ItemsCompuestos/excel", "ItemCompuestoController@exportarItemsCompuestosExcel");
         Route::post("/itemcompuesto/registrar", "ItemCompuestoController@storeCompuesto");
         Route::get("/itemcompuesto", "ItemCompuestoController@indexCompuesto");
-        Route::get('/itemcompuesto/{idarticulo}', 'ItemCompuestoController@getItemsCompuestos');
+        Route::get('/itemcompuesto/{idarticulo}', 'ItemCompuestoController@getItemsCompuestos')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::post("/itemcompuesto/actualizar", "ItemCompuestoController@updateCompuesto");
-        Route::get('/itemcompuesto/detalle/{idarticulo}', 'ItemCompuestoController@getItemsCompuestosDetalle');
-        Route::post('articulo/verificarStockCompuesto', 'ItemCompuestoController@verificarStockCompuesto');
+        Route::get('/itemcompuesto/detalle/{idarticulo}', 'ItemCompuestoController@getItemsCompuestosDetalle')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
+        Route::post('articulo/verificarStockCompuesto', 'ItemCompuestoController@verificarStockCompuesto')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
 
         Route::get("/categoria/servicio/lista", "CategoriaController@indexServicio");
         Route::post("/categoria/servicio/registrar", "CategoriaController@storeServicio");

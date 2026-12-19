@@ -52,6 +52,7 @@ use RecursiveIteratorIterator;
 use ZipArchive;
 use App\MovimientoInventario;
 use App\Services\MovimientoInventarioService;
+use App\Services\CodigosSiatVenta;
 
 
 use function Ramsey\Uuid\v1;
@@ -86,7 +87,7 @@ class VentaController extends Controller
 
     public function __construct()
     {
-        session_start();
+        if (session_status() !== PHP_SESSION_ACTIVE) { session_start(); }
     }
 
     private function ventasTieneColumnasMonto()
@@ -99,6 +100,162 @@ class VentaController extends Controller
 
         return $this->ventasMontoColumnsCache;
     }
+    // Contexto operativo de ventas: nunca se obtiene el NIT del navegador.
+    private function contextoOperativo($usuario, $exigirPunto = false)
+    {
+        $sucursal = Sucursales::where('id', $usuario->idsucursal)
+            ->where('condicion', 1)->first();
+        if (!$sucursal || !$sucursal->idempresa) {
+            abort(422, 'La sucursal no está activa o no tiene empresa asignada.');
+        }
+        $empresa = Empresa::find($sucursal->idempresa);
+        if (!$empresa) abort(422, 'La sucursal no tiene una empresa válida.');
+
+        $punto = PuntoVenta::where('id', $usuario->idpuntoventa)
+            ->where('idsucursal', $sucursal->id)->where('estado', 1)->first();
+        if ($exigirPunto && (!$punto || $punto->codigoPuntoVenta === null ||
+            $punto->codigoPuntoVenta === '' || $sucursal->codigoSucursal === null ||
+            $sucursal->codigoSucursal === '' || !$empresa->nit || !$empresa->token_siat)) {
+            abort(422, 'Configure el punto de venta y los datos SIAT de esta sucursal.');
+        }
+        return [$sucursal, $empresa, $punto];
+    }
+
+    private function firmaContextoVenta($usuario, $sucursal, $empresa, $punto)
+    {
+        return \App\Services\ContextoVentaTemporal::firma($usuario, $sucursal, $empresa, $punto);
+    }
+
+    private function limpiarSesionSiat()
+    {
+        unset($_SESSION['scuis'], $_SESSION['scufd'], $_SESSION['scodigoControl'],
+            $_SESSION['sdireccion'], $_SESSION['sfechaVigenciaCufd'],
+            $_SESSION['venta_siat_contexto'], $_SESSION['venta_cuis_respuesta']);
+    }
+
+    private function respuestaContextoVenta($usuario, $incluirSucursales = false)
+    {
+        list($sucursal, $empresa, $punto) = $this->contextoOperativo($usuario);
+        $caja = Caja::where('idsucursal', $sucursal->id)->latest()->first();
+        $datos = [
+            'idrol' => (int) $usuario->idrol,
+            'usuario' => $usuario->usuario,
+            'idsucursal' => (int) $sucursal->id,
+            'sucursal' => $sucursal->nombre,
+            'idempresa' => (int) $empresa->id,
+            'empresa' => $empresa->nombre,
+            'nit' => (string) $empresa->nit,
+            'idpuntoventa' => $punto ? (int) $punto->id : null,
+            'codigoPuntoVenta' => $punto ? $punto->codigoPuntoVenta : null,
+            'puntoVenta' => $punto ? $punto->nombre : null,
+            'firma' => $this->firmaContextoVenta($usuario, $sucursal, $empresa, $punto),
+            'cajaAbierta' => $caja && (int) $caja->estado === 1,
+            'almacenes' => Almacen::where('sucursal', $sucursal->id)->where('condicion', 1)
+                ->orderBy('id')->get(['id', 'nombre_almacen']),
+        ];
+        if ($incluirSucursales && (int) $usuario->idrol === 4) {
+            $datos['sucursales'] = Sucursales::where('condicion', 1)
+                ->whereNotNull('idempresa')->with([
+                    'empresas' => function ($q) { $q->select('id', 'nombre', 'nit'); },
+                    'puntosVenta' => function ($q) {
+                        $q->where('estado', 1)->select('id', 'idsucursal', 'nombre', 'codigoPuntoVenta');
+                    }
+                ])->orderBy('nombre')->get(['id', 'idempresa', 'nombre'])
+                ->filter(function ($s) { return (bool) $s->empresas; })
+                ->map(function ($s) {
+                    return [
+                        'id' => (int) $s->id, 'nombre' => $s->nombre,
+                        'empresa' => $s->empresas->nombre, 'nit' => (string) $s->empresas->nit,
+                        'puntos' => $s->puntosVenta->values(),
+                    ];
+                })->values();
+        }
+        return $datos;
+    }
+
+    public function contextoVenta()
+    {
+        return response()->json($this->respuestaContextoVenta(Auth::user(), true));
+    }
+
+    public function cambiarContextoVenta(Request $request)
+    {
+        $usuario = Auth::user();
+        if ((int) $usuario->idrol !== 4) abort(403, 'Solo el superadministrador puede seleccionar otra sucursal.');
+        $request->validate([
+            'idsucursal' => 'required|integer|min:1',
+            'idpuntoventa' => 'required|integer|min:1',
+        ]);
+        list($sucursal, $empresa, $punto) = \App\Services\ContextoVentaTemporal::datos(
+            $usuario, $request->idsucursal, $request->idpuntoventa
+        );
+        $operativo = \App\Services\ContextoVentaTemporal::usuarioOperativo($usuario, $sucursal, $punto);
+        $datos = $this->respuestaContextoVenta($operativo, true);
+        $datos['token_contexto'] = \App\Services\ContextoVentaTemporal::emitir(
+            $usuario, $sucursal, $empresa, $punto
+        );
+        $datos['temporal'] = true;
+        return response()->json($datos);
+    }
+
+    private function validarFirmaVenta(Request $request, $usuario, $sucursal, $empresa, $punto, $obligatoria = true)
+    {
+        $firma = $this->firmaContextoVenta($usuario, $sucursal, $empresa, $punto);
+        // Obligatorio para superadmin; compatibilidad con otros formularios existentes.
+        $enviada = $request->input('contexto_venta');
+        if ((($obligatoria && (int) $usuario->idrol === 4) || $enviada !== null) &&
+            (!is_string($enviada) || !hash_equals($firma, $enviada))) {
+            abort(409, 'Cambió el contexto de venta. Cierre el formulario y vuelva a pulsar Nuevo.');
+        }
+        return $firma;
+    }
+
+    private function validarSesionSiatVenta($firma, $exigirCufd = true)
+    {
+        if (($_SESSION['venta_siat_contexto'] ?? null) !== $firma || empty($_SESSION['scuis'])) {
+            abort(409, 'El CUIS no corresponde a la sucursal y empresa actuales. Actualice los códigos SIAT.');
+        }
+        if ($exigirCufd && (empty($_SESSION['scufd']) || empty($_SESSION['scodigoControl']) ||
+            empty($_SESSION['sfechaVigenciaCufd']) ||
+            Carbon::parse($_SESSION['sfechaVigenciaCufd'], 'America/La_Paz')->isPast())) {
+            abort(409, 'No hay CUFD vigente para esta sucursal y punto de venta.');
+        }
+    }
+
+    private function guardarContextoEnVenta(Venta $venta, $sucursal, $empresa, $punto)
+    {
+        $venta->nit_emisor = (string) $empresa->nit;
+        $venta->contexto_emisor = json_encode([
+            'idempresa' => (int) $empresa->id, 'nit' => (string) $empresa->nit,
+            'razonSocial' => $empresa->razonSocial, 'telefono' => $empresa->telefono,
+            'nombre' => $empresa->nombre, 'direccion' => $empresa->direccion,
+            'codigoSucursal' => $sucursal->codigoSucursal,
+            'idpuntoventa' => $punto ? (int) $punto->id : null,
+            'codigoPuntoVenta' => $punto ? $punto->codigoPuntoVenta : null
+        ], JSON_UNESCAPED_UNICODE);
+    }
+
+    private function validarVentaEnContexto(Venta $venta, $usuario, $sucursal, $empresa, $punto)
+    {
+        if ((int) $venta->idsucursal !== (int) $sucursal->id ||
+            ((int) $usuario->idrol === 2 && (int) $venta->idusuario !== (int) $usuario->id)) {
+            abort(409, 'Seleccione la sucursal original de la venta para realizar la operación.');
+        }
+        if ($venta->nit_emisor && (string) $venta->nit_emisor !== (string) $empresa->nit) {
+            abort(409, 'El NIT emisor original de la venta no coincide con el contexto activo.');
+        }
+        $guardado = json_decode((string) $venta->contexto_emisor, true);
+        if (is_array($guardado) &&
+            ((int) $guardado['idempresa'] !== (int) $empresa->id ||
+            (string) $guardado['nit'] !== (string) $empresa->nit ||
+            (string) $guardado['codigoSucursal'] !== (string) $sucursal->codigoSucursal ||
+            (string) $guardado['idpuntoventa'] !== (string) ($punto ? $punto->id : null) ||
+            (string) $guardado['codigoPuntoVenta'] !== (string) ($punto ? $punto->codigoPuntoVenta : null))) {
+            abort(409, 'La empresa o punto de venta original no coincide con el contexto activo.');
+        }
+        return $guardado;
+    }
+
     public function index(Request $request)
     {
         if (!$request->ajax()) {
@@ -131,7 +288,7 @@ class VentaController extends Controller
         // =====================================
         $query = Persona::leftJoin('ventas', 'personas.id', '=', 'ventas.idcliente')
             ->leftJoin('users', 'ventas.idusuario', '=', 'users.id')
-            ->leftJoin('sucursales', 'users.idsucursal', '=', 'sucursales.id')
+            ->leftJoin('sucursales', 'ventas.idsucursal', '=', 'sucursales.id')
             ->leftJoin('facturas', 'ventas.id', '=', 'facturas.idventa')
 
             ->select(
@@ -196,7 +353,7 @@ class VentaController extends Controller
         if ($idrol == 4) {
             // Filtro por Sucursal
             if ($request->filled('sucursal_id')) {
-                $query->where('users.idsucursal', $request->sucursal_id);
+                $query->where('ventas.idsucursal', $request->sucursal_id);
             }
             // Filtro por Fechas
             if ($request->filled('fecha_inicio') && $request->filled('fecha_fin')) {
@@ -210,11 +367,11 @@ class VentaController extends Controller
 
         } elseif ($idrol == 1) {
             // Ventas de su sucursal y SOLO del día actual.
-            $query->where('users.idsucursal', $idsucursal)
+            $query->where('ventas.idsucursal', $idsucursal)
                 ->whereDate('ventas.fecha_hora', $hoy);
         } elseif ($idrol == 2) {
             // Solo su sucursal y SOLO del día actual.
-            $query->where('users.idsucursal', $idsucursal)
+            $query->where('ventas.idsucursal', $idsucursal)
                 ->whereDate('ventas.fecha_hora', $hoy)
                 ->where(function ($q) use ($usuario) {
                     $q->where('ventas.idusuario', $usuario->id)
@@ -308,7 +465,7 @@ class VentaController extends Controller
         $query = Venta::leftJoin('facturas', 'ventas.id', '=', 'facturas.idventa')
             ->join('users', 'ventas.idusuario', '=', 'users.id')
             ->join('personas', 'ventas.idcliente', '=', 'personas.id')
-            ->join('sucursales', 'users.idsucursal', '=', 'sucursales.id')
+            ->join('sucursales', 'ventas.idsucursal', '=', 'sucursales.id')
             ->select(
                 'ventas.tipo_comprobante as tipo_comprobante',
                 'ventas.idcliente',
@@ -358,7 +515,7 @@ class VentaController extends Controller
         if ($idrol == 4) {
             // Filtro por Sucursal
             if ($request->filled('sucursal_id')) {
-                $query->where('users.idsucursal', $request->sucursal_id);
+                $query->where('ventas.idsucursal', $request->sucursal_id);
             }
             // Filtro por Fechas
             if ($request->filled('fecha_inicio') && $request->filled('fecha_fin')) {
@@ -372,11 +529,11 @@ class VentaController extends Controller
 
         } elseif ($idrol == 1) {
             // Ventas de su sucursal y SOLO del día actual.
-            $query->where('users.idsucursal', $idsucursal)
+            $query->where('ventas.idsucursal', $idsucursal)
                 ->whereDate('ventas.fecha_hora', $hoy);
         } elseif ($idrol == 2) {
             // Solo su sucursal y SOLO del día actual.
-            $query->where('users.idsucursal', $idsucursal)
+            $query->where('ventas.idsucursal', $idsucursal)
                 ->whereDate('ventas.fecha_hora', $hoy)
                 ->where(function ($q) use ($usuario) {
                     $q->where('ventas.idusuario', $usuario->id)
@@ -464,7 +621,7 @@ class VentaController extends Controller
 
         $query = Venta::join('users', 'ventas.idusuario', '=', 'users.id')
             ->join('personas', 'ventas.idcliente', '=', 'personas.id')
-            ->join('sucursales', 'users.idsucursal', '=', 'sucursales.id')
+            ->join('sucursales', 'ventas.idsucursal', '=', 'sucursales.id')
             ->select(
                 'ventas.tipo_comprobante as tipo_comprobante',
                 'ventas.idcliente',
@@ -501,7 +658,7 @@ class VentaController extends Controller
         if ($idrol == 4) {
             // Filtro por Sucursal
             if ($request->filled('sucursal_id')) {
-                $query->where('users.idsucursal', $request->sucursal_id);
+                $query->where('ventas.idsucursal', $request->sucursal_id);
             }
             // Filtro por Fechas
             if ($request->filled('fecha_inicio') && $request->filled('fecha_fin')) {
@@ -515,11 +672,11 @@ class VentaController extends Controller
 
         } elseif ($idrol == 1) {
             // Ventas de su sucursal y SOLO del día actual.
-            $query->where('users.idsucursal', $idsucursal)
+            $query->where('ventas.idsucursal', $idsucursal)
                 ->whereDate('ventas.fecha_hora', $hoy);
         } elseif ($idrol == 2) {
             // Solo su sucursal y SOLO del día actual.
-            $query->where('users.idsucursal', $idsucursal)
+            $query->where('ventas.idsucursal', $idsucursal)
                 ->whereDate('ventas.fecha_hora', $hoy)
                 ->where(function ($q) use ($usuario) {
                     $q->where('ventas.idusuario', $usuario->id)
@@ -921,6 +1078,36 @@ class VentaController extends Controller
 
             DB::beginTransaction();
 
+            $usuario = User::where('id', Auth::id())->lockForUpdate()->firstOrFail();
+            $usuario = \App\Services\ContextoVentaTemporal::aplicarSolicitud($usuario, $request);
+            Auth::setUser($usuario);
+            list($sucursal, $empresa, $punto) = $this->contextoOperativo(
+                $usuario, $request->tipo_comprobante === 'FACTURA'
+            );
+            if ((int) $usuario->idrol === 4 && !$request->header('X-Venta-Contexto')) {
+                abort(409, 'Seleccione la sucursal para esta venta antes de registrarla.');
+            }
+            if ($request->header('X-Venta-Contexto') && !empty($_SESSION['venta_registrada_id'])) {
+                abort(409, 'Este formulario ya registró una venta. Pulse Nuevo para iniciar otra.');
+            }
+            // Serializar la asignación de números por sucursal, también para usuarios habituales.
+            $sucursalBloqueada = Sucursales::where('id', $sucursal->id)->lockForUpdate()->firstOrFail();
+            if ((int) $sucursalBloqueada->condicion !== 1 ||
+                (int) $sucursalBloqueada->idempresa !== (int) $sucursal->idempresa ||
+                (string) $sucursalBloqueada->codigoSucursal !== (string) $sucursal->codigoSucursal) {
+                abort(409, 'Cambió la configuración de la sucursal. Pulse Nuevo nuevamente.');
+            }
+            $firma = $this->validarFirmaVenta($request, $usuario, $sucursal, $empresa, $punto);
+            if (!Almacen::where('id', $request->idAlmacen)->where('sucursal', $sucursal->id)->where('condicion', 1)->exists()) {
+                abort(422, 'El almacén no pertenece a la sucursal de la venta.');
+            }
+            if ($request->tipo_comprobante === 'FACTURA') {
+                $this->validarSesionSiatVenta($firma);
+                \App\Services\CategoriaSiatCatalogo::homologacionesFactura(
+                    collect($request->data)->pluck('idarticulo')->all()
+                );
+            }
+
             // Validar caja abierta.
             if (!$this->validarCajaAbierta()) {
 
@@ -932,6 +1119,12 @@ class VentaController extends Controller
                 ];
             }
 
+            // El número definitivo lo decide el servidor, dentro de la transacción.
+            if ($request->tipo_comprobante === 'FACTURA') {
+                $request->merge(['num_comprobante' =>
+                    \App\Services\CorrelativoFacturaVenta::ultimo($sucursal, $empresa, true) + 1]);
+            }
+
             // Registrar cabecera de venta.
             if ($request->tipo_comprobante === "RESIVO") {
                 $venta = $this->crearVentaResivo($request);
@@ -939,11 +1132,14 @@ class VentaController extends Controller
                 $venta = $this->crearVenta($request);
             }
 
+            $this->guardarContextoEnVenta($venta, $sucursal, $empresa, $punto);
+            $venta->save();
+
             $this->actualizarDescuentoUsuarioLogueado();
 
             //$this->actualizarPrecios($request->data);
 
-            $this->actualizarCaja($request);
+            $this->actualizarCaja($request, $venta);
 
             // Registrar detalles, inventario e historial.
             $this->registrarDetallesVenta(
@@ -958,11 +1154,18 @@ class VentaController extends Controller
             }
 
             DB::commit();
+            if ($request->header('X-Venta-Contexto')) {
+                $_SESSION['venta_registrada_id'] = $venta->id;
+            }
 
         } catch (\Throwable $e) {
 
             if (DB::transactionLevel() > 0) {
                 DB::rollBack();
+            }
+
+            if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+                return response()->json(['id' => 0, 'message' => $e->getMessage()], $e->getStatusCode());
             }
 
             \Log::error('Error al registrar venta', [
@@ -991,7 +1194,8 @@ class VentaController extends Controller
         }
 
         return [
-            'id' => $venta->id
+            'id' => $venta->id,
+            'num_comprobante' => $venta->num_comprobante
         ];
     }
 
@@ -1066,9 +1270,8 @@ class VentaController extends Controller
         }
 
         // 🔹 Obtener la última caja de la sucursal del usuario
-        $ultimaCaja = Caja::where('idsucursal', $usuario->idsucursal)
-            ->latest()
-            ->first();
+        $ultimaCaja = Caja::where('id', $venta->idcaja)->where('idsucursal', $venta->idsucursal)
+            ->where('estado', 1)->lockForUpdate()->first();
 
         if (!$ultimaCaja) {
             throw new \Exception("No se encontró una caja para registrar el abono.");
@@ -1367,7 +1570,7 @@ class VentaController extends Controller
         $usuario = auth()->user(); // Obtener el usuario logueado
         $ultimaCaja = Caja::where('idsucursal', $usuario->idsucursal) // Filtrar por sucursal del usuario
             ->latest()
-            ->first();
+            ->lockForUpdate()->first();
         return $ultimaCaja && $ultimaCaja->estado == '1'; // Verificar si la última caja está abierta
     }
 
@@ -1586,14 +1789,13 @@ class VentaController extends Controller
         return $venta;
     }
 
-    private function actualizarCaja($request)
+    private function actualizarCaja($request, Venta $venta)
     {
         $usuario = \Auth::user(); // Obtener el usuario logueado
 
         // Obtener la última caja de la sucursal del usuario logueado
-        $ultimaCaja = Caja::where('idsucursal', $usuario->idsucursal)
-            ->latest()
-            ->first();
+        $ultimaCaja = Caja::where('id', $venta->idcaja)->where('idsucursal', $venta->idsucursal)
+            ->where('estado', 1)->lockForUpdate()->first();
 
         if (!$ultimaCaja) {
             throw new \Exception('No se encontró una caja en la sucursal del usuario.');
@@ -1862,6 +2064,7 @@ class VentaController extends Controller
         // 6. CONSERVAR DATOS DE SESIÓN
         // ==========================================
 
+        $_SESSION['sventaId'] = $venta->id;
         $_SESSION['sidAlmacen'] = $idAlmacen;
         $_SESSION['sdetalle'] = $detallesAgrupados;
     }
@@ -2079,10 +2282,16 @@ class VentaController extends Controller
 
     public function eliminarVenta($id)
     {
-        $ultimaCaja = Caja::latest()->first();
+        $venta = Venta::findOrFail($id);
+        if ((int) $venta->idsucursal !== (int) Auth::user()->idsucursal ||
+            (int) ($_SESSION['sventaId'] ?? 0) !== (int) $venta->id ||
+            (int) ($_SESSION['sidAlmacen'] ?? 0) !== (int) $venta->idalmacen ||
+            Factura::where('idventa', $venta->id)->exists()) {
+            abort(409, 'No se puede revertir esta venta con la sesión actual.');
+        }
+        $ultimaCaja = Caja::where('id', $venta->idcaja)->where('idsucursal', $venta->idsucursal)->firstOrFail();
 
         try {
-            $venta = Venta::findOrFail($id);
             $idTipoPago = $venta->idtipo_pago;
 
             // Disminuir el saldo de la caja dependiendo del tipo de pago
@@ -2116,7 +2325,14 @@ class VentaController extends Controller
 
     public function eliminarVentaFalloSiat($id)
     {
-        $ultimaCaja = Caja::latest()->first();
+        $venta = Venta::findOrFail($id);
+        if ((int) $venta->idsucursal !== (int) Auth::user()->idsucursal ||
+            (int) ($_SESSION['sventaId'] ?? 0) !== (int) $venta->id ||
+            (int) ($_SESSION['sidAlmacen'] ?? 0) !== (int) $venta->idalmacen ||
+            Factura::where('idventa', $venta->id)->exists()) {
+            abort(409, 'No se puede revertir esta venta con la sesión actual.');
+        }
+        $ultimaCaja = Caja::where('id', $venta->idcaja)->where('idsucursal', $venta->idsucursal)->firstOrFail();
 
         // Verificar que las variables de sesión estén definidas
         if (!isset($_SESSION['sidAlmacen']) || !isset($_SESSION['sdetalle'])) {
@@ -2795,7 +3011,7 @@ class VentaController extends Controller
 
     public function verificarComunicacion()
     {
-        require "SiatController.php";
+        require_once "SiatController.php";
 
         // Usuario logueado
         $usuario = auth()->user();
@@ -2848,234 +3064,33 @@ class VentaController extends Controller
     }
 
 
-    public function cuis()
+    public function cuis(Request $request)
     {
-        $user = Auth::user();
-
-        $codigoPuntoVenta = '';
-
-        if (!empty($user->idpuntoventa)) {
-
-            $puntoVenta = PuntoVenta::find($user->idpuntoventa);
-
-            if ($puntoVenta) {
-                $codigoPuntoVenta = $puntoVenta->codigoPuntoVenta;
-            }
-        }
-
-        // Sucursal
-        $sucursal = $user->sucursal;
-
-        // Empresa
-        $empresa = $sucursal->empresas;
-
-        // Datos empresa
-        $token = $empresa->token_siat;
-        $codnit = $empresa->nit;
-
-        // Datos sucursal
-        $codSucursal = $sucursal->codigoSucursal;
-
-        require 'SiatController.php';
-
-        $siat = new SiatController();
-
-        // ahora pasamos token y nit
-        $res = $siat->cuis(
-            $codigoPuntoVenta,
-            $codSucursal,
-            $codnit,
-            $token
-        );
-
-        if (isset($res->RespuestaCuis->codigo)) {
-
-            $_SESSION['scuis'] = $res->RespuestaCuis->codigo;
-        }
-
-        echo json_encode($res, JSON_UNESCAPED_UNICODE);
+        $usuario = Auth::user();
+        list($sucursal, $empresa, $punto) = $this->contextoOperativo($usuario, true);
+        $firma = $this->validarFirmaVenta($request, $usuario, $sucursal, $empresa, $punto, false);
+        return CodigosSiatVenta::conBloqueo($empresa, $sucursal, $punto,
+            function () use ($empresa, $sucursal, $punto, $firma) {
+                CodigosSiatVenta::cuisBloqueado($empresa, $sucursal, $punto, $firma);
+                return response()->json($_SESSION['venta_cuis_respuesta']);
+            });
     }
 
-    public function nuevoCufd()
+    public function nuevoCufd(Request $request)
     {
-        $user = Auth::user();
-
-        $codigoPuntoVenta = '';
-
-        if (!empty($user->idpuntoventa)) {
-
-            $puntoVenta = PuntoVenta::find($user->idpuntoventa);
-
-            if ($puntoVenta) {
-                $codigoPuntoVenta = $puntoVenta->codigoPuntoVenta;
-            }
-        }
-
-        $puntoVenta = $codigoPuntoVenta;
-
-        // sucursal
-        $sucursal = $user->sucursal;
-
-        // empresa
-        $empresa = $sucursal->empresas;
-
-        // datos empresa
-        $codnit = $empresa->nit;
-        $token = $empresa->token_siat;
-
-        // datos sucursal
-        $codSucursal = $sucursal->codigoSucursal;
-
-        require 'SiatController.php';
-
-        $siat = new SiatController();
-
-        // ahora enviamos nit y token
-        $res = $siat->cufd(
-            $puntoVenta,
-            $codSucursal,
-            $codnit,
-            $token
-        );
-
-        if (
-            isset($res->RespuestaCufd->transaccion)
-            && $res->RespuestaCufd->transaccion == true
-        ) {
-
-            $cufd = $res->RespuestaCufd->codigo;
-            $codigoControl = $res->RespuestaCufd->codigoControl;
-            $direccion = $res->RespuestaCufd->direccion;
-            $fechaVigencia = $res->RespuestaCufd->fechaVigencia;
-
-            $_SESSION['scufd'] = $cufd;
-            $_SESSION['scodigoControl'] = $codigoControl;
-            $_SESSION['sdireccion'] = $direccion;
-            $_SESSION['sfechaVigenciaCufd'] = $fechaVigencia;
-
-            $res = $res->RespuestaCufd;
-
-        } else {
-
-            $res = false;
-        }
-
-        echo json_encode($res, JSON_UNESCAPED_UNICODE);
+        $usuario = Auth::user();
+        list($sucursal, $empresa, $punto) = $this->contextoOperativo($usuario, true);
+        $firma = $this->validarFirmaVenta($request, $usuario, $sucursal, $empresa, $punto, false);
+        return CodigosSiatVenta::conBloqueo($empresa, $sucursal, $punto,
+            function () use ($empresa, $sucursal, $punto, $firma) {
+                return response()->json(CodigosSiatVenta::cufdBloqueado($empresa, $sucursal, $punto, $firma));
+            });
     }
 
-    public function cufd()
+
+    public function cufd(Request $request)
     {
-        $user = Auth::user();
-
-        $codigoPuntoVenta = '';
-
-        if (!empty($user->idpuntoventa)) {
-
-            $puntoVenta = PuntoVenta::find($user->idpuntoventa);
-
-            if ($puntoVenta) {
-                $codigoPuntoVenta = $puntoVenta->codigoPuntoVenta;
-            }
-        }
-
-        $puntoVenta = $codigoPuntoVenta;
-
-        // sucursal
-        $sucursal = $user->sucursal;
-
-        // empresa
-        $empresa = $sucursal->empresas;
-
-        // datos empresa
-        $codnit = $empresa->nit;
-        $token = $empresa->token_siat;
-
-        // datos sucursal
-        $codSucursal = $sucursal->codigoSucursal;
-
-        require "SiatController.php";
-
-        $siat = new SiatController();
-
-        // SI NO EXISTE CUFD
-        if (!isset($_SESSION['scufd'])) {
-
-            $res = $siat->cufd(
-                $puntoVenta,
-                $codSucursal,
-                $codnit,
-                $token
-            );
-
-            if (
-                isset($res->RespuestaCufd->transaccion)
-                && $res->RespuestaCufd->transaccion == true
-            ) {
-
-                $cufd = $res->RespuestaCufd->codigo;
-                $codigoControl = $res->RespuestaCufd->codigoControl;
-                $direccion = $res->RespuestaCufd->direccion;
-                $fechaVigencia = $res->RespuestaCufd->fechaVigencia;
-
-                $_SESSION['scufd'] = $cufd;
-                $_SESSION['scodigoControl'] = $codigoControl;
-                $_SESSION['sdireccion'] = $direccion;
-                $_SESSION['sfechaVigenciaCufd'] = $fechaVigencia;
-
-            } else {
-
-                $res = false;
-            }
-
-        } else {
-
-            $fechaVigencia = substr($_SESSION['sfechaVigenciaCufd'], 0, 16);
-
-            $fechaVigencia = str_replace("T", " ", $fechaVigencia);
-
-            // SI EL CUFD YA VENCIÓ
-            if ($fechaVigencia < date('Y-m-d H:i')) {
-
-                $res = $siat->cufd(
-                    $puntoVenta,
-                    $codSucursal,
-                    $codnit,
-                    $token
-                );
-
-                if (
-                    isset($res->RespuestaCufd->transaccion)
-                    && $res->RespuestaCufd->transaccion == true
-                ) {
-
-                    $cufd = $res->RespuestaCufd->codigo;
-                    $codigoControl = $res->RespuestaCufd->codigoControl;
-                    $direccion = $res->RespuestaCufd->direccion;
-                    $fechaVigencia = $res->RespuestaCufd->fechaVigencia;
-
-                    $_SESSION['scufd'] = $cufd;
-                    $_SESSION['scodigoControl'] = $codigoControl;
-                    $_SESSION['sdireccion'] = $direccion;
-                    $_SESSION['sfechaVigenciaCufd'] = $fechaVigencia;
-
-                } else {
-
-                    $res = false;
-                }
-
-            } else {
-
-                // USAR CUFD ACTUAL
-
-                $res['transaccion'] = true;
-                $res['codigo'] = $_SESSION['scufd'];
-                $res['fechaVigencia'] = $_SESSION['sfechaVigenciaCufd'];
-                $res['direccion'] = $_SESSION['sdireccion'];
-                $res['codigoControl'] = $_SESSION['scodigoControl'];
-            }
-        }
-
-        echo json_encode($res, JSON_UNESCAPED_UNICODE);
+        return $this->nuevoCufd($request);
     }
 
 
@@ -3118,7 +3133,7 @@ class VentaController extends Controller
         // datos sucursal
         $codSucursal = $sucursal->codigoSucursal;
 
-        require "SiatController.php";
+        require_once "SiatController.php";
 
         $siat = new SiatController();
 
@@ -3162,7 +3177,7 @@ class VentaController extends Controller
         // datos sucursal
         $codSucursal = $sucursal->codigoSucursal;
 
-        require "SiatController.php";
+        require_once "SiatController.php";
 
         $siat = new SiatController();
 
@@ -3206,7 +3221,7 @@ class VentaController extends Controller
         // datos sucursal
         $codSucursal = $sucursal->codigoSucursal;
 
-        require "SiatController.php";
+        require_once "SiatController.php";
 
         $siat = new SiatController();
 
@@ -3252,7 +3267,7 @@ class VentaController extends Controller
         // datos sucursal
         $codSucursal = $sucursal->codigoSucursal;
 
-        require 'SiatController.php';
+        require_once 'SiatController.php';
 
         $siat = new SiatController();
 
@@ -3283,7 +3298,7 @@ class VentaController extends Controller
         // datos sucursal
         $codSucursal = $sucursal->codigoSucursal;
 
-        require "SiatController.php";
+        require_once "SiatController.php";
 
         $siat = new SiatController();
 
@@ -3320,9 +3335,22 @@ class VentaController extends Controller
 
     public function anulacionFactura($cuf, $motivoSeleccionado, $opcionReposicionCaja, $id, $total)
     {
-        DB::beginTransaction();
-
         $user = Auth::user();
+        list($sucursalOriginal, $empresaOriginal, $puntoOriginal) = $this->contextoOperativo($user, true);
+        $ventaOriginal = Venta::findOrFail($id);
+        $facturaOriginal = Factura::where('idventa', $id)->where('cuf', $cuf)->firstOrFail();
+        $xml = simplexml_load_string($facturaOriginal->productos, 'SimpleXMLElement', LIBXML_NONET);
+        if (!$xml || (int) $ventaOriginal->idsucursal !== (int) $sucursalOriginal->id ||
+            (string) $xml->cabecera->nitEmisor !== (string) $empresaOriginal->nit ||
+            (string) $xml->cabecera->codigoSucursal !== (string) $sucursalOriginal->codigoSucursal ||
+            (string) $xml->cabecera->codigoPuntoVenta !== (string) $puntoOriginal->codigoPuntoVenta) {
+            abort(409, 'Seleccione el NIT, sucursal y punto de venta originales de la factura.');
+        }
+        $this->validarSesionSiatVenta($this->firmaContextoVenta(
+            $user, $sucursalOriginal, $empresaOriginal, $puntoOriginal
+        ));
+        if ((int) $ventaOriginal->estado === 0) abort(409, 'La venta ya se encuentra anulada.');
+        DB::beginTransaction();
         $codigoPuntoVenta = '';
         if (!empty($user->idpuntoventa)) {
             $puntoVenta = PuntoVenta::find($user->idpuntoventa);
@@ -3338,7 +3366,7 @@ class VentaController extends Controller
         $codSucursal = $sucursal->codigoSucursal;
         $token = $empresa->token_siat;
 
-        require 'SiatController.php';
+        require_once 'SiatController.php';
         $siat = new SiatController();
         $res = $siat->anulacionFactura($cuf, $motivoSeleccionado, $puntoVenta, $codSucursal, $codnit, $token);
 
@@ -3397,17 +3425,17 @@ class VentaController extends Controller
     public function emitirFactura(Request $request)
     {
         $user = Auth::user();
-        $codigoPuntoVenta = '';
-        if (!empty($user->idpuntoventa)) {
-            $puntoVenta = PuntoVenta::find($user->idpuntoventa);
-            if ($puntoVenta) {
-                $codigoPuntoVenta = $puntoVenta->codigoPuntoVenta;
-            }
-        }
+        list($sucursal, $empresa, $pv) = $this->contextoOperativo($user, true);
+        $firma = $this->validarFirmaVenta($request, $user, $sucursal, $empresa, $pv);
+        return CodigosSiatVenta::conBloqueo($empresa, $sucursal, $pv,
+            function () use ($request, $user, $sucursal, $empresa, $pv, $firma) {
+                return $this->emitirFacturaBloqueada($request, $user, $sucursal, $empresa, $pv, $firma);
+            });
+    }
 
-        $puntoVenta = $codigoPuntoVenta;
-        $sucursal = $user->sucursal;
-        $empresa = $sucursal->empresas;
+    private function emitirFacturaBloqueada(Request $request, $user, $sucursal, $empresa, $pv, $firma)
+    {
+        $puntoVenta = $pv->codigoPuntoVenta;
         $codnit = $empresa->nit;
         $token = $empresa->token_siat;
         $codSucursal = $sucursal->codigoSucursal;
@@ -3416,26 +3444,77 @@ class VentaController extends Controller
         $id_cliente = $request->input('id_cliente');
         $idventa = $request->input('idventa');
         $correo = $request->input('correo');
-        $cufd = $request->input('cufd');
 
-        $valores = $datos['factura'][0]['cabecera'];
-        $nitEmisor = str_pad($valores['nitEmisor'], 13, "0", STR_PAD_LEFT);
+        $venta = Venta::findOrFail($idventa);
+        if ($request->header('X-Venta-Contexto') &&
+            (int) ($_SESSION['venta_registrada_id'] ?? 0) !== (int) $venta->id) {
+            abort(409, 'La factura no corresponde a la venta de este formulario.');
+        }
+        $this->validarVentaEnContexto($venta, $user, $sucursal, $empresa, $pv);
+        if ($venta->tipo_comprobante !== 'FACTURA' || (int) $venta->estado === 0 ||
+            Factura::where('idventa', $venta->id)->exists()) {
+            abort(409, 'La venta no está disponible para emitir una nueva factura.');
+        }
+        $valores = $datos['factura'][0]['cabecera'] ?? null;
+        if (!is_array($valores) ||
+            (string) ($valores['nitEmisor'] ?? '') !== (string) $codnit ||
+            (string) ($valores['codigoSucursal'] ?? '') !== (string) $codSucursal ||
+            (string) ($valores['codigoPuntoVenta'] ?? '') !== (string) $puntoVenta ||
+            (int) ($valores['numeroFactura'] ?? 0) !== (int) $venta->num_comprobante ||
+            (int) $id_cliente !== (int) $venta->idcliente) {
+            abort(409, 'La cabecera fiscal no coincide con la venta o el contexto activo.');
+        }
 
-        $fechaEmision = $valores['fechaEmision'];
+        // Volver a resolver los códigos usando artículos reales de la venta (etapa 3).
+        $articulos = Articulo::whereIn('id', DetalleVenta::where('idventa', $venta->id)
+            ->pluck('idarticulo')->all())->get(['id', 'codigo']);
+        $homologaciones = \App\Services\CategoriaSiatCatalogo::homologacionesFactura(
+            $articulos->pluck('id')->all()
+        );
+        $idsXml = [];
+        foreach ($datos['factura'] as &$fila) {
+            if (!isset($fila['detalle'])) continue;
+            $codigo = (string) ($fila['detalle']['codigoProducto'] ?? '');
+            $coincidencias = $articulos->filter(function ($articulo) use ($codigo) {
+                return (string) $articulo->codigo === $codigo;
+            });
+            if ($coincidencias->count() !== 1) {
+                abort(422, 'No se pudo identificar de forma única un artículo del XML de la venta.');
+            }
+            $idArticulo = $coincidencias->first()->id;
+            $idsXml[] = (int) $idArticulo;
+            $par = $homologaciones->get($idArticulo);
+            $fila['detalle']['actividadEconomica'] = $par->actividadEconomica;
+            $fila['detalle']['codigoProductoSin'] = $par->codigoProductoSin;
+        }
+        unset($fila);
+        if (array_diff($articulos->pluck('id')->all(), $idsXml)) {
+            abort(422, 'Faltan artículos registrados en el detalle de la factura.');
+        }
+        // Resolver CUIS, CUFD y control vigentes de la identidad fiscal bajo el mismo bloqueo.
+        // No usar el CUFD ni la hora enviados por el navegador para emitir en línea.
+        $codigos = CodigosSiatVenta::cufdBloqueado($empresa, $sucursal, $pv, $firma);
+        $cufd = $codigos['codigo'];
+        $codigoControl = $codigos['codigoControl'];
+        $fechaEmision = Carbon::now('America/La_Paz')->format('Y-m-d\TH:i:s.v');
+        $datos['factura'][0]['cabecera']['razonSocialEmisor'] = $empresa->razonSocial;
+        $datos['factura'][0]['cabecera']['direccion'] = $codigos['direccion'];
+        $datos['factura'][0]['cabecera']['cufd'] = $cufd;
+        $datos['factura'][0]['cabecera']['fechaEmision'] = $fechaEmision;
+        $nitEmisor = str_pad($codnit, 13, "0", STR_PAD_LEFT);
+
         $fecha_formato = str_replace("T", "", $fechaEmision);
         $fecha_formato = str_replace("-", "", $fecha_formato);
         $fecha_formato = str_replace(":", "", $fecha_formato);
         $fecha_formato = str_replace(".", "", $fecha_formato);
-        $sucursal = str_pad($codSucursal, 4, "0", STR_PAD_LEFT);
-        //dd($sucursal);
+        $codigoSucursalCuf = str_pad($codSucursal, 4, "0", STR_PAD_LEFT);
         $modalidad = 2;
         $tipoEmision = 1;
         $tipoFactura = 1;
         $tipoDocSector = str_pad(1, 2, "0", STR_PAD_LEFT);
         $numeroFactura = str_pad($valores['numeroFactura'], 10, "0", STR_PAD_LEFT);
         $puntoVentaCuf = str_pad($puntoVenta, 4, "0", STR_PAD_LEFT);
-        $codigoControl = $_SESSION['scodigoControl'];
-        $cadena = $nitEmisor . $fecha_formato . $sucursal . $modalidad . $tipoEmision . $tipoFactura . $tipoDocSector . $numeroFactura . $puntoVentaCuf;
+        $cadena = $nitEmisor . $fecha_formato . $codigoSucursalCuf . $modalidad . $tipoEmision . $tipoFactura . $tipoDocSector . $numeroFactura . $puntoVentaCuf;
         $numDig = 1;
         $limMult = 9;
         $x10 = false;
@@ -3454,27 +3533,26 @@ class VentaController extends Controller
         $xml_temporal = new SimpleXMLElement("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><facturaComputarizadaCompraVenta xsi:noNamespaceSchemaLocation=\"facturaComputarizadaCompraVenta.xsd\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"></facturaComputarizadaCompraVenta>");
 
         $this->formato_xml($temporal, $xml_temporal);
-        $xml_temporal->asXML(public_path("docs/facturaxml.xml"));
-        $gzdata = gzencode(file_get_contents(public_path("docs/facturaxml.xml")), 9);
-        $fp = fopen(public_path("docs/facturaxml.xml.zip"), "w");
-        fwrite($fp, $gzdata);
-        fclose($fp);
-        $archivo = $gzdata;
-        $hashArchivo = hash("sha256", file_get_contents(public_path("docs/facturaxml.xml")));
+        $productos = $xml_temporal->asXML();
+        $archivo = gzencode($productos, 9);
+        $hashArchivo = hash('sha256', $productos);
 
         $numeroFactura = $valores['numeroFactura'];
         $codigoMetodoPago = $valores['codigoMetodoPago'];
         $montoTotal = $valores['montoTotal'];
         $montoTotalSujetoIva = $valores['montoTotalSujetoIva'];
         $descuentoAdicional = $valores['descuentoAdicional'];
-        $productos = file_get_contents(public_path("docs/facturaxml.xml"));
 
-        require "SiatController.php";
+        require_once "SiatController.php";
         $siat = new SiatController();
         $resFactura = $siat->recepcionFactura($archivo, $fechaEmision, $hashArchivo, $puntoVenta, $codSucursal, $codnit, $token);
         //dd($resFactura);
 
         $idFactura = null;
+        $mensaje = 'SIAT no devolvió una respuesta concluyente. Verifique el estado de la factura antes de reintentar.';
+        if (!isset($resFactura->RespuestaServicioFacturacion->codigoDescripcion)) {
+            return response()->json(['mensaje' => $mensaje, 'idFactura' => null], 502);
+        }
 
         if ($resFactura->RespuestaServicioFacturacion->codigoDescripcion === "VALIDADA") {
             $mensaje = $resFactura->RespuestaServicioFacturacion->codigoDescripcion;
@@ -3502,10 +3580,38 @@ class VentaController extends Controller
                 $mensaje = "Error al insertar la factura";
             }
         } else if ($resFactura->RespuestaServicioFacturacion->codigoDescripcion === "RECHAZADA") {
-            $mensaje = $resFactura->RespuestaServicioFacturacion->mensajesList->descripcion;
+            $lista = $resFactura->RespuestaServicioFacturacion->mensajesList ?? [];
+            if (!is_array($lista) || isset($lista['descripcion'])) {
+                $lista = [$lista];
+            }
+            $mensajes = [];
+            $codigosError = [];
+            foreach ($lista as $item) {
+                $item = (array) $item;
+                $codigo = (string) ($item['codigo'] ?? '');
+                $descripcion = (string) ($item['descripcion'] ?? '');
+                if ($codigo !== '') $codigosError[] = $codigo;
+                if ($descripcion !== '') {
+                    $mensajes[] = ($codigo !== '' ? '[' . $codigo . '] ' : '') . $descripcion;
+                }
+            }
+            $mensaje = $mensajes ? implode(' | ', $mensajes) : 'FACTURA RECHAZADA POR SIAT';
+            Log::warning('SIAT: factura rechazada', [
+                'idventa' => $idventa,
+                'nit' => (string) $codnit,
+                'codigoSucursal' => $codSucursal,
+                'codigoPuntoVenta' => $puntoVenta,
+                'huellaCufd' => substr(hash('sha256', $cufd), 0, 12),
+                'fechaEmision' => $fechaEmision,
+                'codigos' => $codigosError,
+            ]);
+            if (array_intersect(['1002', '1003'], $codigosError)) {
+                // Invalidar para la próxima operación, nunca reenviar automáticamente.
+                CodigosSiatVenta::invalidarCufdBloqueado($empresa, $sucursal, $pv, $cufd);
+            }
         }
 
-        echo json_encode(['mensaje' => $mensaje, 'idFactura' => $idFactura], JSON_UNESCAPED_UNICODE);
+        return response()->json(['mensaje' => $mensaje, 'idFactura' => $idFactura]);
 
     }
 
@@ -3593,7 +3699,7 @@ class VentaController extends Controller
             $hashArchivo = hash("sha256", file_get_contents(public_path("docs/temporal.tar.zip")));
             $nombreArchivoZIP = public_path("docs/temporal.tar.zip");
 
-            require "SiatController.php";
+            require_once "SiatController.php";
             $siat = new SiatController();
             $res = $siat->recepcionPaqueteFactura($archivo, $request->fechaEmision, $hashArchivo, $numeroFacturas, $puntoVenta, $codSucursal, $token);
             // Verificar el valor de transacción y asignar el mensaje correspondiente
@@ -3721,7 +3827,7 @@ class VentaController extends Controller
         $inicioEvento = $request->inicioEvento;
         $finEvento = $request->finEvento;
 
-        require "SiatController.php";
+        require_once "SiatController.php";
 
         $siat = new SiatController();
 
@@ -3779,7 +3885,7 @@ class VentaController extends Controller
         $idtipopuntoventa = $request->idtipopuntoventa;
         $idsucursal = $request->idsucursal;
 
-        require 'SiatController.php';
+        require_once 'SiatController.php';
         $siat = new SiatController();
         $res = $siat->registroPuntoVenta($nombre, $descripcion, $nit, $idtipopuntoventa, $idsucursal, $puntoVenta, $codSucursal);
         // Verificar el valor de transacción y asignar el mensaje correspondiente
@@ -3803,7 +3909,7 @@ class VentaController extends Controller
         $codigoSucursal = $request->codigoSucursal;
         $nit = $request->nit;
 
-        require 'SiatController.php';
+        require_once 'SiatController.php';
         $siat = new SiatController();
         $res = $siat->cierrePuntoVenta($codigoPuntoVenta, $nit, $codSucursal);
         // Verificar el valor de transacción y asignar el mensaje correspondiente
@@ -3885,6 +3991,12 @@ class VentaController extends Controller
                 $ventaResivo->monto_qr = 0;
             }
         }
+
+        // La numeración del recibo se asigna en backend, bajo el bloqueo de caja.
+        $ultimo = Venta::where('idsucursal', $usuario->idsucursal)
+            ->where('tipo_comprobante', 'RESIVO')->orderByRaw('CAST(num_comprobante AS UNSIGNED) DESC')
+            ->lockForUpdate()->value('num_comprobante');
+        $ventaResivo->num_comprobante = str_pad((string) ((int) $ultimo + 1), 5, '0', STR_PAD_LEFT);
 
         // Guardar la venta
         $ventaResivo->save();
@@ -4001,7 +4113,7 @@ class VentaController extends Controller
         $facturas = Factura::join('ventas', 'facturas.idventa', '=', 'ventas.id')
             ->join('personas', 'facturas.idcliente', '=', 'personas.id')
             ->join('users', 'ventas.idusuario', '=', 'users.id')
-            ->join('sucursales', 'users.idsucursal', '=', 'sucursales.id')
+            ->join('sucursales', 'ventas.idsucursal', '=', 'sucursales.id')
             ->join('empresas', 'sucursales.idempresa', '=', 'empresas.id')
             ->select(
                 'facturas.*',
@@ -4048,7 +4160,8 @@ class VentaController extends Controller
         $totalpagar = str_replace('.', ',', $totalpagar);
         $cifrasEnLetras = new CifrasEnLetrasController();
         $letra = ($cifrasEnLetras->convertirBolivianosEnLetras($totalpagar));
-        $razonSocialEmpresa = $facturas[0]->razonSocialEmpresa ?? '';
+        $razonSocialEmpresa = (string) $archivoXML->cabecera[0]->razonSocialEmisor;
+        $puntoVenta = (string) $archivoXML->cabecera[0]->codigoPuntoVenta;
         $nombreEmpresa = $facturas[0]->nombreEmpresa ?? '';
 
         $url = 'https://siat.impuestos.gob.bo/consulta/QR?nit=' . $nitEmisor . '&cuf=' . $cuf . '&numero=' . $numeroFactura . '&t=2';
@@ -4063,7 +4176,7 @@ class VentaController extends Controller
         //$pdf = new FPDF('P', 'mm', array(80, 0));
         $pdf = new FPDF('P', 'mm', array(80, 250));
         //$pdf = new FPDF();
-        $nombreSucursal = $facturas[0]->codigoSucursal ?? 'Casa Matriz';
+        $nombreSucursal = (string) $archivoXML->cabecera[0]->codigoSucursal;
 
         $pdf->SetAutoPageBreak(true, 10);
         $pdf->SetMargins(4, 4);
@@ -4288,6 +4401,22 @@ class VentaController extends Controller
         return response()->json(['url' => url('docs/facturaRollo.pdf')]);
     }
 
+    private function empresaDocumentoVenta(Venta $venta)
+    {
+        $contexto = json_decode((string) $venta->contexto_emisor, true);
+        if (is_array($contexto) && !empty($contexto['idempresa'])) {
+            $empresa = Empresa::find($contexto['idempresa']);
+            // Preserve historical display data if later edited. No fiscal secrets exposed.
+            return (object) [
+                'nombre' => $contexto['nombre'] ?? ($empresa ? $empresa->nombre : ($contexto['razonSocial'] ?? '')),
+                'telefono' => $contexto['telefono'] ?? ($empresa ? $empresa->telefono : ''),
+                'direccion' => $contexto['direccion'] ?? ($empresa ? $empresa->direccion : ''),
+            ];
+        }
+        // Legacy receipts without a snapshot belong to the original deployment, not the current branch association.
+        return Empresa::where('nit', $venta->nit_emisor ?: \App\Services\CorrelativoFacturaVenta::NIT_ORIGINAL)->first();
+    }
+
     public function imprimirResivoRollo($id)
     {
         try {
@@ -4301,7 +4430,7 @@ class VentaController extends Controller
                 return response()->json(['error' => 'NO SE ENCONTRÓ EL CLIENTE'], 404);
             }
 
-            $empresa = Empresa::first();
+            $empresa = $this->empresaDocumentoVenta($venta);
             if (!$empresa) {
                 return response()->json(['error' => 'NO SE ENCONTRÓ LA EMPRESA'], 404);
             }
@@ -4527,7 +4656,7 @@ class VentaController extends Controller
                 return response()->json(['error' => 'NO SE ENCONTRÓ EL CLIENTE'], 500);
             }
 
-            $empresa = Empresa::first();
+            $empresa = $this->empresaDocumentoVenta($venta);
             if (!$empresa) {
                 return response()->json(['error' => 'NO SE ENCONTRÓ LA EMPRESA'], 404);
             }
@@ -4773,7 +4902,7 @@ class VentaController extends Controller
                 return response()->json(['error' => 'NO SE ENCONTRÓ EL CLIENTE'], 404);
             }
 
-            $empresa = Empresa::first();
+            $empresa = $this->empresaDocumentoVenta($venta);
             if (!$empresa) {
                 return response()->json(['error' => 'NO SE ENCONTRÓ LA EMPRESA'], 404);
             }
@@ -4918,7 +5047,7 @@ class VentaController extends Controller
                 return response()->json(['error' => 'NO SE ENCONTRÓ EL CLIENTE'], 500);
             }
 
-            $empresa = Empresa::first();
+            $empresa = $this->empresaDocumentoVenta($venta);
             if (!$empresa) {
                 return response()->json(['error' => 'NO SE ENCONTRÓ LA EMPRESA'], 404);
             }
@@ -5318,21 +5447,20 @@ class VentaController extends Controller
         return response()->json(['topProductos' => $topProductos]);
     }
 
+    // Conserva el contrato JSON de FacturaController@obtenerUltimoNumero.
+    public function obtenerUltimoNumeroFactura(Request $request)
+    {
+        list($sucursal, $empresa, $punto) = $this->contextoOperativo(Auth::user());
+        $ultimo = \App\Services\CorrelativoFacturaVenta::ultimo($sucursal, $empresa);
+        return response()->json(['ultimoNumero' => $ultimo, 'siguienteNumero' => $ultimo + 1]);
+    }
+
     public function obtenerUltimoComprobante(Request $request)
     {
-        $idsucursal = $request->idsucursal;
-
-        $ultimoComprobanteRecibo = Venta::join('users', 'ventas.idusuario', '=', 'users.id')
-            ->select('ventas.num_comprobante')
-            ->where('users.idsucursal', $idsucursal)
-            ->where('ventas.tipo_comprobante', 'RESIVO')
-            ->orderBy('ventas.id', 'desc')
-            ->limit(1)
-            ->first();
-
-        $lastComprobanteRecibo = $ultimoComprobanteRecibo ? $ultimoComprobanteRecibo->num_comprobante : 0;
-
-        return response()->json(['last_comprobante' => $lastComprobanteRecibo]);
+        $ultimo = Venta::where('idsucursal', Auth::user()->idsucursal)
+            ->where('tipo_comprobante', 'RESIVO')
+            ->max(DB::raw('CAST(num_comprobante AS UNSIGNED)'));
+        return response()->json(['last_comprobante' => (int) $ultimo]);
     }
 
 
@@ -5505,6 +5633,11 @@ class VentaController extends Controller
             DB::beginTransaction();
 
             $venta = Venta::findOrFail($request->id);
+            $usuario = User::where('id', Auth::id())->lockForUpdate()->firstOrFail();
+            $usuario = \App\Services\ContextoVentaTemporal::aplicarSolicitud($usuario, $request);
+            Auth::setUser($usuario);
+            list($sucursal, $empresa, $punto) = $this->contextoOperativo($usuario, $venta->tipo_comprobante === 'FACTURA');
+            $this->validarVentaEnContexto($venta, $usuario, $sucursal, $empresa, $punto);
             $estadoAnterior = $venta->estado;
             $venta->idtipo_pago = $request->idtipo_pago;
 
@@ -5526,6 +5659,9 @@ class VentaController extends Controller
             //   DETALLES DE VENTA
             // ======================
             $detallesVenta = DetalleVenta::where('idventa', $venta->id)->get();
+            $pares = $venta->tipo_comprobante === 'FACTURA'
+                ? \App\Services\CategoriaSiatCatalogo::homologacionesFactura($detallesVenta->pluck('idarticulo')->all())
+                : collect();
 
             //$idsucursal = $venta->usuario->sucursal->id;
             /*$almacen = Almacen::where('sucursal', $idsucursal)
@@ -5546,14 +5682,15 @@ class VentaController extends Controller
             // ======================
             //   AGRUPAR DETALLES
             // ======================
-            $detallesAgrupados = $detallesVenta->groupBy('idarticulo')->map(function ($grupo) {
+            $detallesAgrupados = $detallesVenta->groupBy('idarticulo')->map(function ($grupo) use ($pares) {
                 $detalleEjemplo = $grupo->first();
 
                 $articulo = Articulo::where('id', $detalleEjemplo->idarticulo)->first();
 
                 if ($articulo) {
-                    $actividadEconomica = Categoria::where('id', $articulo->idcategoria)->value('actividadEconomica');
-                    $codigoProductoSin = Categoria::where('id', $articulo->idcategoria)->value('codigoProductoSin');
+                    $par = $pares->get($articulo->id);
+                    $actividadEconomica = $par ? $par->actividadEconomica : null;
+                    $codigoProductoSin = $par ? $par->codigoProductoSin : null;
                     $codigo = $articulo->codigo;
                     $nombre = $articulo->nombre;
                     $precio_venta = $detalleEjemplo->precio;
@@ -5591,8 +5728,11 @@ class VentaController extends Controller
                 'detalles' => $detallesAgrupados->values()
             ]);
 
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollBack();
+            if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+                return response()->json(['message' => $e->getMessage()], $e->getStatusCode());
+            }
             return response()->json([
                 'id' => -1,
                 'error' => 'Ha ocurrido un error al cerrar la venta: ' . $e->getMessage()
@@ -5642,6 +5782,13 @@ class VentaController extends Controller
         $venta = Venta::find($request->idventa);
 
         if ($venta) {
+            if ((int) $venta->idsucursal !== (int) Auth::user()->idsucursal ||
+                ((int) Auth::user()->idrol === 2 && (int) $venta->idusuario !== (int) Auth::id())) {
+                abort(409, 'Cambió la sucursal de la sesión. La venta no se modificó.');
+            }
+            if (Factura::where('idventa', $venta->id)->exists()) {
+                abort(409, 'La venta ya tiene una factura registrada.');
+            }
             // Si es venta a crédito (idtipo_venta = 2) → estado 6
             if ($venta->idtipo_venta == 2) {
                 $venta->estado = 7;
@@ -5666,7 +5813,7 @@ class VentaController extends Controller
         $nombreSucursal = $sucursal->nombre;
         $nit = "8678007010";
 
-        require "SiatController.php";
+        require_once "SiatController.php";
         $siat = new SiatController();
         $res = $siat->consultaPuntoVenta();
         //dd($res);
@@ -5694,63 +5841,23 @@ class VentaController extends Controller
     }
     public function obtenerVenta($idventa)
     {
-        $usuario = \Auth::user();
-        $idrol = $usuario->idrol;
-        $idsucursal = $usuario->idsucursal;
-
-        // Obtener código de punto de venta
-        $codigoPuntoVenta = '';
-        if (!empty($usuario->idpuntoventa)) {
-            $puntoVenta = PuntoVenta::find($usuario->idpuntoventa);
-            if ($puntoVenta) {
-                $codigoPuntoVenta = $puntoVenta->codigoPuntoVenta;
-            }
-        }
-
-        try {
-            $idventa = (int) $idventa;
-
-            $venta = Venta::findOrFail($idventa);
-
-            // 🔹 Obtener sucursal de la venta
-            $sucursal = Sucursales::find($venta->idsucursal);
-
-            // 🔹 Obtener empresa de la sucursal
-            $empresa = Empresa::find($sucursal->idempresa);
-
-            // 🔹 Código sucursal SIAT
-            $codigoSucursal = $sucursal ? $sucursal->codigoSucursal : 0;
-
-            return response()->json([
-                'venta' => $venta,
-
-                // Datos SIAT
-                'codigoSucursal' => $codigoSucursal,
-                'codigoPuntoVenta' => $codigoPuntoVenta,
-
-                // Datos empresa
-                'nit' => $empresa ? $empresa->nit : '',
-                'razonSocial' => $empresa ? $empresa->razonSocial : '',
-
-                // Datos sucursal
-                'telefono' => $empresa ? $empresa->telefono : '',
-                'municipio' => $sucursal ? $sucursal->departamento : '',
-                'direccion' => $sucursal ? $sucursal->direccion : '',
-            ]);
-
-        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
-
-            return response()->json([
-                'error' => 'Venta no encontrada'
-            ], 404);
-
-        } catch (\Exception $e) {
-
-            return response()->json([
-                'error' => 'Error al obtener los datos'
-            ], 500);
-        }
+        $usuario = Auth::user();
+        list($sucursal, $empresa, $punto) = $this->contextoOperativo($usuario, true);
+        $venta = Venta::findOrFail((int) $idventa);
+        $this->validarVentaEnContexto($venta, $usuario, $sucursal, $empresa, $punto);
+        return response()->json([
+            'venta' => $venta,
+            'codigoSucursal' => $sucursal->codigoSucursal,
+            'codigoPuntoVenta' => $punto->codigoPuntoVenta,
+            'nit' => $empresa->nit,
+            'razonSocial' => $empresa->razonSocial,
+            'telefono' => $empresa->telefono,
+            'municipio' => $sucursal->departamento,
+            'direccion' => $sucursal->direccion,
+        ]);
     }
+
+
     public function generarReporteCreditoPDF($clienteId)
     {
         try {
