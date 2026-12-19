@@ -354,6 +354,7 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get("/venta", "VentaController@index");
         Route::get("/venta/contexto", "VentaController@contextoVenta");
         Route::post("/venta/cambiar-contexto", "VentaController@cambiarContextoVenta");
+        Route::get("/venta/filtros-empresa", "VentaController@filtrosEmpresaVentas");
         Route::get("/venta/offline", "VentaController@ventaOffline");
         Route::post("/venta/registrar", "VentaController@store")->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::put("/venta/desactivar", "VentaController@desactivar");
@@ -365,6 +366,9 @@ Route::group(["middleware" => ["auth"]], function () {
         Route::get('/ventaReporteFactura', 'VentaController@indexFactura');
         Route::post('/venta/actualizarEstado', 'VentaController@actualizarEstado')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::get('/ventaselect/{id}', 'VentaController@ventaSelecionada');
+        Route::get('/venta/{id}/refacturacion', 'VentaController@datosRefacturacion');
+        Route::get('/venta/{id}/enlace-factura', 'VentaController@enlaceFactura');
+        Route::post('/venta/{id}/refacturacion', 'VentaController@refacturarVenta');
         Route::get('/api/clientes/existe', 'ClienteController@verificarExistencia')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::get('/api/clientes/existe2', 'ClienteController@verificarExistencia2')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);
         Route::put('/venta/cerrarVenta', 'VentaController@cerrarVenta')->middleware(\App\Http\Middleware\AplicarContextoVenta::class);

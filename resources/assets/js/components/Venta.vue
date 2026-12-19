@@ -60,11 +60,23 @@
 
           <template v-if="idrol == 4">
             <div class="field">
+              <label for="filtroEmpresa" style="display:block; font-size: 12px; font-weight: bold;">Empresa</label>
+              <select id="filtroEmpresa" v-model="filtroEmpresa" @change="cambiarFiltroEmpresa"
+                :disabled="cargandoFiltrosEmpresa" class="p-inputtext p-component p-inputtext-sm input-full">
+                <option value="">Todas las empresas</option>
+                <option v-for="empresa in empresasFiltroVentas" :key="empresa.nit" :value="empresa.nit">
+                  {{ empresa.nombre }} — {{ empresa.nit }}
+                </option>
+                <option v-if="hayVentasSinEmpresa" value="sin_identificar">Sin empresa identificada</option>
+              </select>
+            </div>
+
+            <div class="field">
               <label for="filtroSucursal" style="display:block; font-size: 12px; font-weight: bold;">Sucursal</label>
-              <select v-model="filtroSucursal" @change="buscarVenta"
-                class="p-inputtext p-component p-inputtext-sm input-full">
+              <select id="filtroSucursal" v-model="filtroSucursal" @change="buscarVenta"
+                :disabled="cargandoFiltrosEmpresa" class="p-inputtext p-component p-inputtext-sm input-full">
                 <option value="">Todas las sucursales</option>
-                <option v-for="suc in arraySucursales" :key="suc.id" :value="suc.id">
+                <option v-for="suc in sucursalesFiltroEmpresa" :key="suc.id" :value="suc.id">
                   {{ suc.nombre }}
                 </option>
               </select>
@@ -145,7 +157,7 @@
           </div>
         </div>
         <div>
-          <DataTable :value="arrayVenta" paginator :rows="14" responsiveLayout="scroll"
+          <DataTable :value="arrayVenta" :loading="cargandoListadoVentas" :first.sync="primeraFilaVentas" paginator :rows="14" responsiveLayout="scroll"
             class="p-datatable-gridlines p-datatable-sm tabla-venta">
             <Column header="Opciones">
               <template #body="slotProps">
@@ -170,20 +182,27 @@
 
                 <!-- Botones para FACTURA -->
                 <template v-if="slotProps.data.tipo_comprobante === 'FACTURA'">
-                  <Button icon="pi pi-check" @click="verificarFactura(slotProps.data.cuf, slotProps.data.numeroFactura)"
+                  <Button v-if="slotProps.data.idFactura && slotProps.data.cuf" icon="pi pi-check" @click="verificarFactura(slotProps.data.id)"
                     class="p-button-help btn-mini" :title="'Verificar'" />
-                  <Button icon="pi pi-print" @click="imprimirFactura(slotProps.data.idFactura, slotProps.data.correo)"
+                  <Button v-if="slotProps.data.idFactura" icon="pi pi-print" @click="imprimirFactura(slotProps.data.idFactura, slotProps.data.correo)"
                     class="p-button-primary btn-mini" :title="'Imprimir'" />
-                  <Button v-if="slotProps.data.estado === '1'" icon="pi pi-trash"
+                  <Button v-if="slotProps.data.idFactura && slotProps.data.estado === '1'" icon="pi pi-trash"
                     @click="solicitarClaveAnulacion('factura', slotProps.data)" class="p-button-danger btn-mini"
                     title="Anular factura" />
-                  <!-- 🔸 BOTÓN PAGAR -->
-                  <template v-if="slotProps.data.estado == '4' || slotProps.data.facturaValidada == 0"> <Button
-                      label="Facturar" icon="pi pi-wallet" class="p-button-warning btn-mini"
-                      @click="abrirModalPago(slotProps.data.id)" :title="'Facturar nuevamente'" />
-                  </template>
+                  <!-- Refacturar una venta existente, no registrar otro pago. -->
+                  <Button v-if="slotProps.data.id && !slotProps.data.idFactura &&
+                    [1, 2, 4, 7].includes(Number(slotProps.data.estado))"
+                    label="Facturar" icon="pi pi-refresh" class="p-button-warning btn-mini"
+                    :disabled="cargandoRefacturacion || enviandoRefacturacion || isLoading"
+                    @click="abrirModalPago(slotProps.data.id)" title="Facturar nuevamente" />
                 </template>
 
+              </template>
+            </Column>
+            <Column v-if="Number(idrol) === 4" field="nombre_empresa" header="Empresa">
+              <template #body="slotProps">
+                <span>{{ slotProps.data.nombre_empresa }}</span>
+                <small v-if="slotProps.data.nit_emisor" class="d-block text-muted">{{ slotProps.data.nit_emisor }}</small>
               </template>
             </Column>
             <Column field="nombre_sucursal" header="Sucursal"></Column>
@@ -1525,46 +1544,55 @@
     </template>
 
     <template>
-      <!-- DIALOG PARA PAGOS -->
-      <Dialog :visible="modalPago" :containerStyle="dialogContainerStyle" style="padding-top: 35px;" :modal="true"
-        :closable="false" class="responsive-dialog" @hide="cerrarModalPago">
-
+      <!-- Recuperación fiscal de una venta ya registrada -->
+      <Dialog :visible="modalPago" :containerStyle="{ width: '520px', maxWidth: '95vw' }" :modal="true"
+        :closable="false" class="responsive-dialog">
         <template #header>
           <div class="dialog-header">
-            <i class="pi pi-book header-icon"></i>
-            <span class="header-title">Emisión / Pago - Venta #{{ idventaa }}</span>
+            <i class="pi pi-file header-icon"></i>
+            <span class="header-title">Facturar nuevamente - Venta #{{ idventaa }}</span>
           </div>
         </template>
-
-        <TabView>
-          <TabPanel header="Factura">
-            <div class="container">
-              <div class="row">
-                <div class="col-md-12">
-                  <div class="card shadow-sm">
-                    <div class="card-body">
-                      <div class="mb-3">
-                        <h5 class="mb-0">Detalle de la Factura</h5>
-                      </div>
-                      <hr />
-                      <div class="d-flex justify-content-between">
-                        <span><i class="fa fa-money mr-2"></i> Total Factura:</span>
-                        <span class="font-weight-bold h5">
-                          {{ Number(totalReservaSeleccionada).toFixed(2) }} BS
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </TabPanel>
-        </TabView>
-
+        <div v-if="ventaRefacturacion" class="p-3">
+          <p class="mb-2"><strong>Sucursal:</strong> {{ ventaRefacturacion.sucursal }}</p>
+          <p class="mb-2"><strong>Empresa:</strong> {{ ventaRefacturacion.empresa }}</p>
+          <p class="mb-2"><strong>NIT:</strong> {{ ventaRefacturacion.nit }}</p>
+          <p class="mb-2"><strong>Punto de venta:</strong> {{ ventaRefacturacion.punto_venta }}
+            ({{ ventaRefacturacion.codigo_punto_venta }})</p>
+          <p class="mb-2"><strong>N° de factura:</strong> {{ ventaRefacturacion.num_comprobante }}</p>
+          <p class="mb-2"><strong>Cliente:</strong> {{ ventaRefacturacion.cliente }} - {{ ventaRefacturacion.documento }}</p>
+          <hr />
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <strong>Total original</strong>
+            <strong class="h5 mb-0">{{ Number(ventaRefacturacion.total).toFixed(2) }} Bs</strong>
+          </div>
+          <div class="alert alert-info py-2 mb-2">
+            Se conservará la venta original. No se registrará otro pago ni se descontará inventario.
+          </div>
+          <div v-if="ventaRefacturacion.requiere_confirmacion" class="alert alert-warning py-2">
+            Esta venta es anterior al registro de intentos. Consulte el portal SIAT del NIT emisor
+            y confirme que la factura no fue validada anteriormente.
+            <label class="d-flex align-items-start mt-2 mb-0">
+              <input type="checkbox" v-model="confirmarAusenciaSiat" class="mr-2 mt-1"
+                :disabled="enviandoRefacturacion" />
+              <span>Confirmo que revisé SIAT y que la factura original no está registrada.</span>
+            </label>
+          </div>
+          <div v-else-if="consultaIntentoAnterior" class="alert alert-warning py-2 mb-0">
+            Existe un envío pendiente de confirmación. Se consultará el CUF anterior antes de emitir otro documento.
+          </div>
+          <div v-else-if="ventaRefacturacion.estado_intento === 'NO_ENCONTRADA'" class="alert alert-info py-2 mb-0">
+            SIAT informó que no encontró el CUF anterior. Puede solicitar una nueva emisión de la misma venta.
+          </div>
+        </div>
         <template #footer>
-          <Button label="Cerrar" icon="pi pi-times" @click="cerrarModalPago" class="p-button-danger btn-sm" />
-          <Button label="Enviar al SIAT / Pagar" icon="pi pi-check" class="p-button-success btn-sm"
-            @click="aplicarDescuento2" />
+          <Button label="Cerrar" icon="pi pi-times" @click="cerrarModalPago"
+            :disabled="enviandoRefacturacion" class="p-button-secondary btn-sm" />
+          <Button :label="consultaIntentoAnterior ? 'Consultar SIAT' : 'Enviar al SIAT'"
+            icon="pi pi-check" class="p-button-success btn-sm"
+            :disabled="enviandoRefacturacion || !ventaRefacturacion ||
+              (ventaRefacturacion.requiere_confirmacion && !confirmarAusenciaSiat)"
+            @click="refacturarVentaExistente" />
         </template>
       </Dialog>
 
@@ -2266,8 +2294,10 @@ export default {
       idPago: "",
       modalPago: false,
       idventaa: null,
-      totalReservaSeleccionada: 0,
-      totaldescuentoseleccionada: 0,
+      ventaRefacturacion: null,
+      cargandoRefacturacion: false,
+      enviandoRefacturacion: false,
+      confirmarAusenciaSiat: false,
       ventaSeleccionada: null,
       tiposPago: [
         { label: '💵 Efectivo', value: 1 },
@@ -2276,6 +2306,14 @@ export default {
       procesandoSeleccion: false,
 
 
+      filtroEmpresa: '',
+      empresasFiltroVentas: [],
+      hayVentasSinEmpresa: false,
+      cargandoFiltrosEmpresa: false,
+      cargandoListadoVentas: false,
+      versionConsultaVentas: 0,
+      primeraFilaVentas: 0,
+      searchTimeout: null,
       filtroSucursal: '',
       fechaInicio: '',
       fechaFin: new Date().toISOString().split('T')[0],
@@ -2357,6 +2395,19 @@ export default {
     },
   },
   computed: {
+    sucursalesFiltroEmpresa() {
+      if (!this.filtroEmpresa) return this.arraySucursales;
+      if (this.filtroEmpresa === 'sin_identificar') {
+        return this.arraySucursales.filter(s => s.sin_identificar);
+      }
+      return this.arraySucursales.filter(s =>
+        (s.nits || []).some(nit => String(nit) === String(this.filtroEmpresa))
+      );
+    },
+    consultaIntentoAnterior() {
+      const estado = this.ventaRefacturacion && this.ventaRefacturacion.estado_intento;
+      return !!estado && !['RECHAZADA', 'NO_ENCONTRADA'].includes(estado);
+    },
     sucursalContextoSeleccionada() {
       return this.sucursalesContexto.find(s => Number(s.id) === Number(this.sucursalContextoId)) || null;
     },
@@ -2366,7 +2417,7 @@ export default {
 
     mensajeFacturacion() {
       if (this.idrol == 4) {
-        return 'Verifique la Facturación. Filtre por sucursal, rango de fechas, número de comprobante, vendedor, cliente y documento del cliente. Ver por factura, recibo o todos. Registre nuevas ventas.';
+        return 'Verifique la Facturación. Filtre por empresa, sucursal, rango de fechas, número de comprobante, vendedor, cliente y documento del cliente. Ver por factura, recibo o todos. Registre nuevas ventas.';
       }
 
       if (this.idrol == 2) {
@@ -3614,6 +3665,7 @@ export default {
       } else if (this.tipocompro === "Recibo") {
         this.listarVentaR(page, buscar, criterio);
       } else {
+        this.filtroVentasActivo = "todos";
         this.listarVenta(page, buscar, criterio);
       }
     },
@@ -3638,31 +3690,16 @@ export default {
       }
     },
 
-    async buscarVenta() {
-      try {
-        if (this.searchTimeout) {
-          clearTimeout(this.searchTimeout);
-        }
-        this.searchTimeout = setTimeout(async () => {
-          this.isLoading = true; // Activar loading al empezar la búsqueda
-          try {
-            if (this.filtroVentasActivo === 'recibo') {
-              await this.listarVentaR(1, this.buscar, this.criterio);
-            } else if (this.filtroVentasActivo === 'factura') {
-              await this.listarVentaF(1, this.buscar, this.criterio);
-            } else {
-              await this.listarVenta(1, this.buscar, this.criterio);
-            }
-          } finally {
-            setTimeout(() => {
-              this.isLoading = false; // Desactivar loading después de un breve momento
-            }, 500);
-          }
-        }, 300); // Pequeño delay antes de ejecutar la búsqueda
-      } catch (error) {
-        console.error("Error en la búsqueda:", error);
-        this.isLoading = false;
-      }
+    buscarVenta() {
+      if (this.searchTimeout) clearTimeout(this.searchTimeout);
+      // Invalidar respuestas anteriores de inmediato, incluso durante el debounce.
+      this.versionConsultaVentas += 1;
+      this.vaciarListadoVentas();
+      this.cargandoListadoVentas = true;
+      this.searchTimeout = setTimeout(() => {
+        this.searchTimeout = null;
+        this.listarVenta(1, this.buscar, this.criterio);
+      }, 300);
     },
 
     validarYAvanzar() {
@@ -4132,169 +4169,115 @@ export default {
       await this.obtenerDatosUsuario();
       await this.obtenerDatosSesionYComprobante();
     },
-    listarVenta(page, buscar, criterio, tipoVenta = '') {
-      let me = this;
-      let url = `/venta?page=${page}&buscar=${buscar}&criterio=${criterio}`;
+    // Los filtros del listado no cambian la sucursal/PV de una venta nueva ni el contexto SIAT.
+    async consultarListadoVentas(vista, page, buscar, criterio, tipoVenta = '') {
+      if (this.searchTimeout) clearTimeout(this.searchTimeout);
+      this.searchTimeout = null;
+      const version = ++this.versionConsultaVentas;
+      this.cargandoListadoVentas = true;
+      if (Number(page) === 1) this.vaciarListadoVentas();
 
-      if (tipoVenta !== '') {
-        url += `&tipo_venta=${tipoVenta}`;
+      const rutas = {
+        todos: '/venta',
+        recibo: '/ventaReporte',
+        factura: '/ventaReporteFactura'
+      };
+      const params = { page, buscar, criterio };
+      if (tipoVenta !== '' && tipoVenta != null) params.tipo_venta = tipoVenta;
+      if (Number(this.idrol) === 4) {
+        if (this.filtroEmpresa) params.empresa_nit = this.filtroEmpresa;
+        if (this.filtroSucursal) params.sucursal_id = this.filtroSucursal;
+        if (this.fechaInicio) params.fecha_inicio = this.fechaInicio;
+        if (this.fechaFin) params.fecha_fin = this.fechaFin;
       }
 
-      if (this.filtroSucursal) url += `&sucursal_id=${this.filtroSucursal}`;
-      if (this.fechaInicio) url += `&fecha_inicio=${this.fechaInicio}`;
-      if (this.fechaFin) url += `&fecha_fin=${this.fechaFin}`;
-
-      console.log("URL generada: ", url);
-
-      return axios
-        .get(url)
-        .then(function (response) {
-          var respuesta = response.data;
-          if (respuesta.ventas && respuesta.ventas.data) {
-            me.arrayVenta = respuesta.ventas.data;
-            me.pagination = respuesta.pagination;
-            me.totalesVentas = {
-              total_ventas_activas: Number(
-                response.data.total_ventas_activas || 0
-              ),
-              total_ventas_anuladas: Number(
-                response.data.total_ventas_anuladas || 0
-              )
-            };
-            console.log("totales", me.totalesVentas);
-          } else {
-            me.arrayVenta = respuesta.ventas;
-            me.totalesVentas = {
-              total_ventas_activas: Number(
-                response.data.total_ventas_activas || 0
-              ),
-              total_ventas_anuladas: Number(
-                response.data.total_ventas_anuladas || 0
-              )
-            };
-          }
-        })
-        .catch(function (error) {
-          console.log(error);
+      try {
+        const response = await axios.get(rutas[vista] || rutas.todos, { params });
+        if (version !== this.versionConsultaVentas) return;
+        const respuesta = response.data;
+        const ventas = respuesta.ventas;
+        if (!Array.isArray(ventas) && !(ventas && Array.isArray(ventas.data))) {
+          throw new Error('Respuesta inválida del listado de ventas.');
+        }
+        this.arrayVenta = Array.isArray(ventas) ? ventas : ventas.data;
+        if (respuesta.pagination) this.pagination = respuesta.pagination;
+        this.totalesVentas = {
+          total_ventas_activas: Number(respuesta.total_ventas_activas || 0),
+          total_ventas_anuladas: Number(respuesta.total_ventas_anuladas || 0)
+        };
+      } catch (error) {
+        if (version !== this.versionConsultaVentas) return;
+        this.vaciarListadoVentas();
+        console.error("Error al listar ventas:", error);
+        this.$toast.add({
+          severity: 'error', summary: 'Ventas',
+          detail: 'No se pudo consultar el listado de ventas.', life: 4000
         });
+      } finally {
+        if (version === this.versionConsultaVentas) this.cargandoListadoVentas = false;
+      }
+    },
+
+    vaciarListadoVentas() {
+      this.arrayVenta = [];
+      this.totalesVentas = { total_ventas_activas: 0, total_ventas_anuladas: 0 };
+      this.primeraFilaVentas = 0;
+    },
+
+    cambiarFiltroEmpresa() {
+      this.filtroSucursal = '';
+      this.vaciarListadoVentas();
+      this.buscarVenta();
     },
 
     limpiarFiltros() {
+      this.filtroEmpresa = '';
       this.filtroSucursal = '';
       this.fechaInicio = '';
       this.fechaFin = new Date().toISOString().split('T')[0];
       this.buscar = '';
+      this.vaciarListadoVentas();
       this.buscarVenta();
     },
 
-    async listarVentaR(page, buscar, criterio) {
-      try {
-        let url = `/ventaReporte?page=${page}&buscar=${buscar}&criterio=${criterio}`;
+    listarVenta(page, buscar, criterio, tipoVenta = '') {
+      return this.consultarListadoVentas(this.filtroVentasActivo, page, buscar, criterio, tipoVenta);
+    },
 
-        if (this.filtroSucursal) {
-          url += `&sucursal_id=${this.filtroSucursal}`;
-        }
-
-        if (this.fechaInicio) {
-          url += `&fecha_inicio=${this.fechaInicio}`;
-        }
-
-        if (this.fechaFin) {
-          url += `&fecha_fin=${this.fechaFin}`;
-        }
-
-        console.log("URL generada:", url);
-
-        const response = await axios.get(url);
-        const respuesta = response.data;
-
-        this.arrayVenta = respuesta.ventas;
-        this.pagination = respuesta.pagination;
-        this.totalesVentas = {
-          total_ventas_activas:
-            Number(response.data.total_ventas_activas || 0),
-
-          total_ventas_anuladas:
-            Number(response.data.total_ventas_anuladas || 0)
-        };
-
-      } catch (error) {
-        console.error("Error al listar ventas:", error);
-        throw error;
-      }
+    listarVentaR(page, buscar, criterio) {
+      this.filtroVentasActivo = 'recibo';
+      return this.consultarListadoVentas('recibo', page, buscar, criterio);
     },
 
     listarVentaF(page, buscar, criterio) {
-      let me = this;
-
-      var url =
-        "/ventaReporteFactura?page=" +
-        page +
-        "&buscar=" +
-        buscar +
-        "&criterio=" +
-        criterio;
-
-      if (this.filtroSucursal) {
-        url += `&sucursal_id=${this.filtroSucursal}`;
-      }
-
-      if (this.fechaInicio) {
-        url += `&fecha_inicio=${this.fechaInicio}`;
-      }
-
-      if (this.fechaFin) {
-        url += `&fecha_fin=${this.fechaFin}`;
-      }
-
-      console.log("URL generada:", url);
-
-      axios
-        .get(url)
-        .then(function (response) {
-          var respuesta = response.data;
-
-          me.arrayVenta = respuesta.ventas;
-          me.pagination = respuesta.pagination;
-          me.totalesVentas = {
-            total_ventas_activas:
-              Number(response.data.total_ventas_activas || 0),
-
-            total_ventas_anuladas:
-              Number(response.data.total_ventas_anuladas || 0)
-          };
-
-          console.log("lista:", me.arrayVenta);
-        })
-        .catch(function (error) {
-          console.log(error);
-        });
+      this.filtroVentasActivo = 'factura';
+      return this.consultarListadoVentas('factura', page, buscar, criterio);
     },
-    async listarVentaPorTipo(page, buscar = '', criterio = '', tipoVenta) {
+
+    listarVentaPorTipo(page, buscar = '', criterio = '', tipoVenta) {
+      return this.listarVenta(page, buscar, criterio, tipoVenta);
+    },
+
+    async selectSucursal() {
+      if (Number(this.idrol) !== 4) return;
+      this.cargandoFiltrosEmpresa = true;
       try {
-        const response = await axios.get('/venta/filtrar', {
-          params: { page, buscar, criterio, tipo_venta: tipoVenta }
-        });
-
-        this.arrayVenta = response.data.ventas.data;
-        this.pagination = response.data.pagination;
+        const response = await axios.get('/venta/filtros-empresa');
+        this.empresasFiltroVentas = response.data.empresas || [];
+        this.arraySucursales = response.data.sucursales || [];
+        this.hayVentasSinEmpresa = !!response.data.hay_sin_identificar;
       } catch (error) {
-        console.error("Error al filtrar ventas:", error);
-      }
-    },
-
-    selectSucursal() {
-      let me = this;
-      var url = '/sucursal/selectSucursal';
-
-      return axios
-        .get(url)
-        .then(function (response) {
-          me.arraySucursales = response.data.sucursales || response.data;
-        })
-        .catch(function (error) {
-          console.log(error);
+        this.empresasFiltroVentas = [];
+        this.arraySucursales = [];
+        this.hayVentasSinEmpresa = false;
+        console.error('Error al cargar los filtros de empresa y sucursal:', error);
+        this.$toast.add({
+          severity: 'error', summary: 'Filtros de ventas',
+          detail: 'No se pudieron cargar las empresas y sucursales. Recargue la página.', life: 5000
         });
+      } finally {
+        this.cargandoFiltrosEmpresa = false;
+      }
     },
 
     selectCliente(numero) {
@@ -4429,14 +4412,20 @@ export default {
       }
     },
 
-    verificarFactura(cuf, numeroFactura) {
-      var url =
-        "https://pilotosiat.impuestos.gob.bo/consulta/QR?nit=8678007010&cuf=" +
-        cuf +
-        "&numero=" +
-        numeroFactura +
-        "&t=2";
-      window.open(url);
+    async verificarFactura(idventa) {
+      const ventana = window.open('', '_blank');
+      try {
+        const respuesta = await axios.get(`/venta/${idventa}/enlace-factura`);
+        if (ventana) {
+          ventana.opener = null;
+          ventana.location.href = respuesta.data.url;
+        } else {
+          window.open(respuesta.data.url, '_blank', 'noopener');
+        }
+      } catch (error) {
+        if (ventana) ventana.close();
+        swal('No se pudo verificar', this.mensajeErrorRefacturacion(error), 'warning');
+      }
     },
     abrirDialogAnularFactura(venta) {
       this.ventaAnularSeleccionada = venta;
@@ -5119,159 +5108,6 @@ export default {
       this.registrarVenta(idtipo_pago);
     },
 
-    aplicarDescuento2(idtipopago) {
-      console.log("APLICAR DESCUENTO 2");
-      this.tipo_comprobante = "FACTURA";
-      var idtipo_pago = idtipopago;
-      const descuentoGiftCard = this.descuentoGiftCard;
-      const numeroTarjeta = this.numeroTarjeta;
-      if (numeroTarjeta && descuentoGiftCard) {
-        idtipo_pago = 86;
-      } else if (numeroTarjeta && !descuentoGiftCard) {
-        idtipo_pago = 10;
-      } else if (idtipo_pago == 7) {
-        idtipo_pago = 7;
-      } else {
-        idtipo_pago = descuentoGiftCard ? 35 : 1;
-      }
-      this.cerrarVenta(idtipo_pago);
-    },
-
-    async cerrarVenta(idtipo_pago) {
-      console.log("CERRAR VENTA");
-      let me = this;
-      let idvent = this.idventaa;
-      this.idtipo_pago = 1;
-
-      try {
-        // Mostrar mensaje de carga
-        swal({
-          title: 'Procesando cierre de venta...',
-          text: 'Por favor espere',
-          allowOutsideClick: false,
-          didOpen: () => {
-            swal.showLoading();
-          }
-        });
-
-        // Verificar si existe el cliente
-        const response = await axios.get(`/api/clientes/existe2?documento=${this.idventaa}`);
-        if (!response.data.existe) {
-          const nuevoClienteResponse = await axios.post('/cliente/registrar', {
-            nombre: this.cliente,
-            num_documento: this.documento,
-            email: this.email,
-          });
-          this.idcliente = nuevoClienteResponse.data.id;
-        } else {
-          this.idcliente = response.data.cliente.id;
-          this.cliente = response.data.cliente.nombre;
-          this.documento = response.data.cliente.num_documento;
-          this.complemento_id = response.data.cliente.complemento_id;
-          this.tipo_documento = response.data.cliente.tipo_documento;
-        }
-        console.log("TIPO DOCUMENTO: ", this.tipo_documento);
-
-        // Cerrar la venta
-        const cerrarVentaResp = await axios.put('/venta/cerrarVenta', {
-          id: idvent,
-          idtipo_pago: idtipo_pago,
-          estado: "1",
-        });
-
-        const ventaId = cerrarVentaResp.data.id;
-        const detalles = cerrarVentaResp.data.detalles;
-        console.log("ventaID: ", ventaId);
-        console.log("DETALLES CERRAR VENTA: ", detalles);
-        const tipoComprobante = cerrarVentaResp.data.tipo_comprobante;
-        const idtipo_venta = cerrarVentaResp.data.idtipo_venta;
-
-        if (ventaId > 0) {
-          // Preparar arrayFactura
-          me.arrayProductos = detalles.map(data => {
-            const precio = parseFloat(data.precio_venta) || 0;
-            const cantidad = parseFloat(data.cantidad) || 0;
-            const descuentoPorcentaje = parseFloat(data.montoDescuento) || 0; // 👈 viene en %
-
-            // 💰 Calcular el monto real del descuento
-            const montoDescuento = (precio * cantidad * descuentoPorcentaje / 100).toFixed(2);
-            const subTotal = (precio * cantidad - montoDescuento).toFixed(2);
-
-            return {
-              actividadEconomica: data.actividadEconomica,
-              codigoProductoSin: data.codigoProductoSin,
-              codigoProducto: data.codigo,
-              descripcion: data.nombre,
-              cantidad: cantidad,
-              unidadMedida: data.unidadMedida,
-              precioUnitario: precio.toFixed(2),
-              montoDescuento: montoDescuento, // 💰 monto real del descuento (no porcentaje)
-              subTotal: subTotal,              // 🧾 precio con descuento aplicado
-              numeroSerie: null,
-              numeroImei: null,
-            };
-          });
-
-          console.log("Para la Factura: ", me.arrayProductos);
-
-          if (tipoComprobante === 'FACTURA') {
-            me.mostrarDesplegable = false;
-            me.modal2 = false;
-            if (!(await me.ejecutarSecuencial())) {
-              throw new Error('No hay CUIS/CUFD vigente de la sucursal original.');
-            }
-            await me.emitirFactura2(ventaId);
-            if (idtipo_venta === 2) {
-              //await me.resetearTipoPago(ventaId);
-            }
-          } else {
-            // Si no hay factura, solo resetear si corresponde
-            if (idtipo_venta === 2) {
-              //await me.resetearTipoPago(ventaId);
-            }
-          }
-
-          // Reseteo del formulario
-          me.listado = 1;
-          //me.listarVenta(1, '', 'num_comprob');
-          me.cerrarModal3();
-          me.idproveedor = 0;
-          me.tipo_comprobante = 'FACTURA';
-          me.nombreCliente = '';
-          me.telefonoCliente = '';
-          me.imagen = '';
-          me.serie_comprobante = '';
-          me.num_comprob = '';
-          me.impuesto = 0.18;
-          me.total = 0.0;
-          me.idarticulo = 0;
-          me.articulo = '';
-          me.cantidad = 1;
-          me.precio = 0;
-          me.stock = 0;
-          me.codigo = '';
-          me.descuento = 0;
-          me.arrayDetalle = [];
-          me.primer_precio_cuota = 0;
-          me.recibido = 0;
-          me.recibidoUSD = 0;
-
-          me.modalPago = false;
-
-        } else {
-          swal.close();
-          me.toastInfo('Debe tener una caja abierta para registrar el pago');
-          me.modalPago = false;
-        }
-
-      } catch (error) {
-        swal.close(); // 🔹 Cerrar loading en caso de error
-        console.error('Error al cerrar la venta:', error);
-        swal('FALLO AL CERRAR LA VENTA', 'Intente de Nuevo', 'warning');
-        me.modalPago = false;
-      }
-    },
-
     aplicarDescuentoRecibo(idtipoventa, idtipopago) {
       this.tipo_comprobante = "RESIVO";
       var idtipo_pago = idtipopago;
@@ -5937,26 +5773,15 @@ export default {
               me.opcionPago = "efectivo";
 
               swal("FACTURA RECHAZADA - INTENTE DE NUEVO", data.mensaje, "warning");
-              return me.apiVenta().post('/venta/actualizarEstado', {
-                idventa: idventa,
-                nuevoEstado: 4
-              })
-                .then(function (response) {
-                  console.log("Estado de la venta actualizado correctamente:", response);
-                  me.listarVenta(1, '', 'id');
-                })
-                .catch(function (error) {
-                  console.error("Error al actualizar el estado de la venta:", error);
-                  me.listarVenta(1, '', 'id');
-                });
+              me.listarVenta(1, '', 'id');
             }
           })
           .catch(function (error) {
             console.error("Este es el error: " + error);
             me.arrayProductos = [];
             me.codigoExcepcion = 0;
-            swal("No se pudo confirmar la factura", error && error.response && error.response.data && error.response.data.message
-              ? error.response.data.message : "Compruebe el estado en SIAT antes de reintentar.", "error");
+            swal("No se pudo confirmar la factura", error && error.response && error.response.data && (error.response.data.mensaje || error.response.data.message)
+              ? (error.response.data.mensaje || error.response.data.message) : "Compruebe el estado en SIAT antes de reintentar.", "error");
             me.mostrarSpinner = false;
             me.idtipo_pago = "";
             me.numeroTarjeta = null;
@@ -5965,267 +5790,13 @@ export default {
             me.idcliente = 0;
             me.metodoPago = "";
             me.opcionPago = "efectivo";
-            return me.apiVenta().post('/venta/actualizarEstado', {
-              idventa: idventa,
-              nuevoEstado: 4
-            })
-              .then(function (response) {
-                console.log("Estado de la venta actualizado correctamente:", response);
-                me.listarVenta(1, '', 'id');
-              })
-              .catch(function (error) {
-                console.error("Error al actualizar el estado de la venta:", error);
-                me.listarVenta(1, '', 'id');
-              });
+            me.listarVenta(1, '', 'id');
           });
       } catch (error) {
         console.error("Error general en emitirFactura:", error);
         swal("ERROR", "Ocurrió un error al emitir la factura", "error");
       } finally {
         // El flujo de alta controla el loading hasta que restaure el contexto.
-      }
-    },
-
-    async emitirFactura2(idVentaRecienRegistrada) {
-      try {
-        this.isLoading = true; // Activar loading
-        // 👇 Esperar a que se obtenga el número
-        const numero = await this.obtenerNumeroPorVenta(idVentaRecienRegistrada);
-        if (!numero) return; // por si falla
-
-        const response2 = await this.apiVenta().get(`/api/ventas/${idVentaRecienRegistrada}`);
-        const venta = response2.data.venta;
-        const codigoSucursal = response2.data.codigoSucursal;
-
-        const nitEmpresa = response2.data.nit;
-        const razonSocialEmpresa = response2.data.razonSocial;
-
-        const telefonoEmpresa = response2.data.telefono;
-        const municipioEmpresa = response2.data.municipio;
-        console.log('Datos de la venta:', codigoSucursal);
-
-        let me = this;
-
-        let idventa = idVentaRecienRegistrada;
-        let numeroFacturaPrueba = String(this.num_comprob);
-        console.log("El numero de factura es NUEVO ES: ", numeroFacturaPrueba);
-        let numeroFactura = numeroFacturaPrueba.padStart(5, "0");
-        let cuf = "464646464";
-        let cufdValor = document.getElementById("cufdValor");
-        console.log("hola aaaa: ", this.cufdValor);
-        let numeroTarjeta = this.numeroTarjeta;
-        console.log("El numero de tarjeta es: " + numeroTarjeta);
-        let cufd = this.siatCufd;
-        let direccionValor = document.getElementById("direccion");
-        let direccion = this.siatDireccion;
-        var tzoffset = new Date().getTimezoneOffset() * 60000;
-        let fechaEmision = new Date(Date.now() - tzoffset)
-          .toISOString()
-          .slice(0, -1);
-        let nombreRazonSocial = this.cliente;
-        let numeroDocumento = this.documento;
-        let complemento = null;
-        let tipoDocumentoIdentidad = this.tipo_documento;
-        //let montoTotal = this.calcularTotal.toFixed(2);
-        let montoTotal = Number(this.totalReservaSeleccionada).toFixed(2);
-        let descuentoAdicional = Number(this.totaldescuentoseleccionada).toFixed(2);
-        let usuario = this.usuarioAutenticado;
-        let codigoPuntoVenta = response2.data.codigoPuntoVenta;
-        let montoGiftCard = this.descuentoGiftCard;
-        let codigoMetodoPago = 1;
-        let montoTotalSujetoIva = montoTotal - this.descuentoGiftCard;
-
-        console.log(
-          "El monto de Descuento de Gift Card es: " + this.descuentoGiftCard
-        );
-        console.log("El tipo de documento es: " + tipoDocumentoIdentidad);
-        console.log("El complemento de documento es: " + complemento);
-        console.log("hola monto toal: " + this.calcularTotal.toFixed(2));
-
-        try {
-          const response = await this.apiVenta().get("/factura/obtenerLeyendaAleatoria");
-          this.leyendaAl = response.data.descripcionLeyenda;
-          console.log("El dato de leyenda llegado es: " + this.leyendaAl);
-        } catch (error) {
-          console.error(error);
-          return '"Ley N° 453: Los servicios deben suministrarse en condiciones de inocuidad, calidad y seguridad."';
-        }
-
-        try {
-          if (tipoDocumentoIdentidad === 5) {
-            const response = await this.apiVenta().post(
-              "/factura/verificarNit/" + numeroDocumento
-            );
-            if (response.data === "NIT ACTIVO") {
-              me.codigoExcepcion = 0;
-            } else {
-              me.codigoExcepcion = 1;
-            }
-          } else {
-            me.codigoExcepcion = 0;
-          }
-        } catch (error) {
-          console.error(error);
-          return "No se pudo verificar el NIT";
-        }
-
-        var factura = [];
-        factura.push({
-          cabecera: {
-            nitEmisor: nitEmpresa,
-            razonSocialEmisor: razonSocialEmpresa,
-            municipio: municipioEmpresa,
-            telefono: telefonoEmpresa,
-            numeroFactura: numeroFactura,
-            cuf: cuf,
-            cufd: cufd,
-            codigoSucursal: codigoSucursal,
-            direccion: direccion,
-            codigoPuntoVenta: codigoPuntoVenta,
-            fechaEmision: fechaEmision,
-            nombreRazonSocial: nombreRazonSocial,
-            codigoTipoDocumentoIdentidad: tipoDocumentoIdentidad,
-            numeroDocumento: numeroDocumento,
-            complemento: complemento,
-            codigoCliente: numeroDocumento,
-            codigoMetodoPago: codigoMetodoPago,
-            numeroTarjeta: numeroTarjeta,
-            montoTotal: montoTotal,
-            montoTotalSujetoIva: montoTotalSujetoIva,
-            codigoMoneda: 1,
-            tipoCambio: 1,
-            montoTotalMoneda: montoTotal,
-            montoGiftCard: this.descuentoGiftCard,
-            descuentoAdicional: descuentoAdicional,
-            codigoExcepcion: this.codigoExcepcion,
-            cafc: null,
-            leyenda: this.leyendaAl,
-            usuario: usuario,
-            codigoDocumentoSector: 1,
-          },
-        });
-        me.arrayProductos.forEach(function (prod) {
-          factura.push({ detalle: prod });
-        });
-
-        var datos = { factura };
-
-        await this.apiVenta()
-          .post("/venta/emitirFactura", {
-            factura: datos,
-            id_cliente: this.idcliente,
-            idventa: idventa,
-            cufd: cufd,
-            contexto_venta: this.contextoVenta ? this.contextoVenta.firma : null,
-          })
-          .then(function (response) {
-            var data = response.data;
-            var mensaje = data.mensaje;
-            var idFactura = data.idFactura;
-            console.log("Mensaje:", mensaje);
-            console.log("ID de la factura:", idFactura);
-
-
-            if (mensaje === "VALIDADA") {
-              me.visibleDialog = false;
-              me.cambiar_pagina = 0;
-
-              swal({
-                title: "FACTURA VALIDADA",
-                text: "Correctamente",
-                icon: "success",
-              }).then(() => {
-                // 🔹 Cuando el usuario da clic en OK del swal
-                me.reiniciarFormulario();
-                me.listarVenta(1, "", "num_comprobante");
-                me.filtroVentasActivo = 'factura';
-                me.arrayProductos = [];
-                me.codigoExcepcion = 0;
-                me.idtipo_pago = "";
-                me.email = "";
-                me.descuentoGiftCard = "";
-                me.numeroTarjeta = null;
-                me.recibido = "";
-                me.metodoPago = "";
-                me.idcliente = 0;
-                me.mostrarSpinner = false;
-                me.menu = 49;
-                me.opcionPago = "efectivo";
-              });
-            } else {
-              me.filtroVentasActivo = 'todos';
-              me.listarVenta(1, "", "num_comprobante");
-              me.reiniciarFormulario();
-              me.visibleDialog = false;
-              me.cambiar_pagina = 0;
-              me.arrayProductos = [];
-              me.codigoExcepcion = 0;
-              me.idtipo_pago = "";
-              me.descuentoGiftCard = "";
-              me.numeroTarjeta = null;
-              me.recibido = "";
-              me.idcliente = 0;
-              me.metodoPago = "";
-              me.last_comprobante = "";
-              me.mostrarSpinner = false;
-              me.opcionPago = "efectivo";
-
-              swal("FACTURA RECHAZADA - INTENTE DE NUEVO", data.mensaje, "warning");
-              // Actualizar el estado de la venta a 2
-              axios.post('/venta/actualizarEstado', {
-                idventa: idventa,
-                nuevoEstado: 4
-              })
-                .then(function (response) {
-                  console.log("Estado de la venta actualizado correctamente:", response);
-                  me.listarVenta(1, '', 'id');
-                })
-                .catch(function (error) {
-                  console.error("Error al actualizar el estado de la venta:", error);
-                  me.listarVenta(1, '', 'id');
-                });
-            }
-          })
-          .catch(function (error) {
-            console.error("Este es el error: " + error);
-            me.arrayProductos = [];
-            me.codigoExcepcion = 0;
-
-            swal(
-              "INTENTE DE NUEVO - INTENTE DE NUEVO",
-              "Comunicacion con SIAT fallida",
-              "error"
-            );
-
-            me.reiniciarFormulario();
-            me.mostrarSpinner = false;
-            me.idtipo_pago = "";
-            me.numeroTarjeta = null;
-            me.descuentoGiftCard = "";
-            me.recibido = "";
-            me.idcliente = 0;
-            me.metodoPago = "";
-            me.opcionPago = "efectivo";
-
-            // Actualizar el estado de la venta a 2
-            axios.post('/venta/actualizarEstado', {
-              idventa: idventa,
-              nuevoEstado: 4
-            })
-              .then(function (response) {
-                console.log("Estado de la venta actualizado correctamente:", response);
-                me.listarVenta(1, '', 'id');
-              })
-              .catch(function (error) {
-                console.error("Error al actualizar el estado de la venta:", error);
-                me.listarVenta(1, '', 'id');
-              });
-          });
-      } catch (error) {
-        console.error("Error general en emitirFactura:", error);
-        swal("ERROR", "Ocurrió un error al emitir la factura", "error");
-      } finally {
-        this.isLoading = false; // Desactivar loading
       }
     },
 
@@ -6332,19 +5903,6 @@ export default {
         throw new Error('No se pudo obtener el número de factura de la empresa.');
       }
       this.num_comprob = ultimoNumero + 1;
-    },
-
-    async obtenerNumeroPorVenta(idventa) {
-      try {
-        const response = await axios.get(`/ventas/${idventa}/num-comprobante`);
-        const numero = response.data.num_comprobante;
-        this.num_comprob = numero;
-        console.log("Número de comprobante de la venta:", numero);
-        return numero; // 👈 devolverlo explícitamente
-      } catch (error) {
-        console.error("Error al obtener el número de comprobante:", error);
-        return null;
-      }
     },
 
     manejarErrorVenta(data) {
@@ -6760,34 +6318,81 @@ export default {
         console.error("Error al verificar autorización de descuento:", error);
       }
     },
-    abrirModalPago(ventaId) {
-      this.actualizarFechaHora(); // si lo necesitas
+    mensajeErrorRefacturacion(error) {
+      const data = error && error.response && error.response.data;
+      return (data && (data.mensaje || data.message)) ||
+        'No se pudo confirmar la operación. Consulte el estado antes de solicitar otro envío.';
+    },
+
+    async abrirModalPago(ventaId) {
+      if (this.cargandoRefacturacion || this.enviandoRefacturacion || this.isLoading) return;
+      this.cargandoRefacturacion = true;
       this.idventaa = ventaId;
-      // Traer datos de la venta
-      axios.get(`/ventaselect/${ventaId}`)
-        .then(response => {
-          const venta = response.data;
-          if (venta) {
-            this.ventaSeleccionada = venta;
-            console.log("VENTASSELECCIONADA: ", this.ventaSeleccionada);
-            this.totalReservaSeleccionada = venta.total || 0;
-            this.totaldescuentoseleccionada = venta.descuento || 0;
-            this.modalPago = true;
-          } else {
-            console.error('Venta no encontrada');
-          }
-        })
-        .catch(error => {
-          console.error('Error al obtener la venta:', error);
+      this.ventaRefacturacion = null;
+      this.confirmarAusenciaSiat = false;
+      try {
+        // IMPORTANTE: la ruta resuelve contexto original por ID; no usar apiVenta()
+        // porque no debe incluir el X-Venta-Contexto de otra venta/formulario.
+        const respuesta = await axios.get(`/venta/${ventaId}/refacturacion`);
+        this.ventaRefacturacion = respuesta.data;
+        this.modalPago = true;
+      } catch (error) {
+        this.idventaa = null;
+        swal('No se puede refacturar', this.mensajeErrorRefacturacion(error), 'warning');
+      } finally {
+        this.cargandoRefacturacion = false;
+      }
+    },
+
+    async refacturarVentaExistente() {
+      if (!this.ventaRefacturacion || this.enviandoRefacturacion ||
+        (this.ventaRefacturacion.requiere_confirmacion && !this.confirmarAusenciaSiat)) return;
+      const id = this.ventaRefacturacion.id;
+      this.enviandoRefacturacion = true;
+      try {
+        const respuesta = await axios.post(`/venta/${id}/refacturacion`, {
+          confirmar_ausencia_siat: this.confirmarAusenciaSiat
         });
+        const datos = respuesta.data || {};
+        if (datos.mensaje === 'VALIDADA' && datos.idFactura) {
+          this.modalPago = false;
+          this.ventaRefacturacion = null;
+          this.idventaa = null;
+          this.confirmarAusenciaSiat = false;
+          this.listarVenta(1, this.buscar, this.criterio);
+          swal('FACTURA VALIDADA', datos.recuperada
+            ? 'SIAT ya había validado la factura. Se recuperó el documento original.'
+            : 'La factura de la venta existente está registrada correctamente.', 'success');
+        } else {
+          this.ventaRefacturacion.estado_intento = datos.estado || 'INCIERTA';
+          this.ventaRefacturacion.requiere_confirmacion = false;
+          this.listarVenta(1, this.buscar, this.criterio);
+          swal('Estado de la factura', datos.mensaje || 'No se confirmó la validación.', 'warning');
+        }
+      } catch (error) {
+        // Un timeout puede significar que SIAT recibió el documento. Recargar solo el estado.
+        try {
+          const reciente = await axios.get(`/venta/${id}/refacturacion`);
+          this.ventaRefacturacion = reciente.data;
+        } catch (e) {
+          // No permitir reenvío ciego si no se pudo confirmar el estado local.
+          this.modalPago = false;
+          this.ventaRefacturacion = null;
+          this.idventaa = null;
+        }
+        this.listarVenta(1, this.buscar, this.criterio);
+        swal('No se pudo confirmar la factura', this.mensajeErrorRefacturacion(error), 'warning');
+      } finally {
+        this.enviandoRefacturacion = false;
+      }
     },
 
     cerrarModalPago() {
+      if (this.enviandoRefacturacion) return;
       this.modalPago = false;
-      // limpiar datos si quieres
       this.idventaa = null;
-      this.totalReservaSeleccionada = 0;
-      this.ventaSeleccionada = null;
+      this.ventaRefacturacion = null;
+      this.confirmarAusenciaSiat = false;
     },
   },
   created() {
@@ -6823,6 +6428,8 @@ export default {
     window.removeEventListener("keydown", this.handleKeyPress);
   },
   beforeDestroy() {
+    clearTimeout(this.searchTimeout);
+    this.versionConsultaVentas += 1;
     window.removeEventListener("resize", this.handleResize);
     document.removeEventListener("keypress", this.handleKeyPress);
     document.removeEventListener("click", this.handleClickFuera);

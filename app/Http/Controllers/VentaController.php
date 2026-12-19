@@ -53,6 +53,8 @@ use ZipArchive;
 use App\MovimientoInventario;
 use App\Services\MovimientoInventarioService;
 use App\Services\CodigosSiatVenta;
+use App\Services\ReintentosFacturaSiat;
+use App\Services\FiltrosEmpresaVenta;
 
 
 use function Ramsey\Uuid\v1;
@@ -256,6 +258,11 @@ class VentaController extends Controller
         return $guardado;
     }
 
+    public function filtrosEmpresaVentas()
+    {
+        return response()->json(FiltrosEmpresaVenta::opciones(Auth::user()));
+    }
+
     public function index(Request $request)
     {
         if (!$request->ajax()) {
@@ -305,6 +312,8 @@ class VentaController extends Controller
                     END as tipo_pago_texto
                 "),
                 'ventas.id',
+                'ventas.idsucursal',
+                'ventas.nit_emisor',
                 'ventas.serie_comprobante',
                 'ventas.num_comprobante',
                 'ventas.fecha_hora',
@@ -398,6 +407,8 @@ class VentaController extends Controller
 
         $query->orderBy('ventas.fecha_hora', 'desc');
 
+        FiltrosEmpresaVenta::aplicar($query, $request, $usuario);
+
         // Calcular totales conservando los filtros aplicados
         $totalesQuery = clone $query;
 
@@ -423,7 +434,7 @@ class VentaController extends Controller
             ->first();
 
         // ✅ SIN PAGINACIÓN
-        $ventas = $query->get();
+        $ventas = FiltrosEmpresaVenta::etiquetar($query->get());
 
         return [
             'ventas' => $ventas,
@@ -470,6 +481,8 @@ class VentaController extends Controller
                 'ventas.tipo_comprobante as tipo_comprobante',
                 'ventas.idcliente',
                 'ventas.id',
+                'ventas.idsucursal',
+                'ventas.nit_emisor',
                 'ventas.serie_comprobante',
                 'ventas.num_comprobante',
                 'ventas.fecha_hora',
@@ -554,6 +567,12 @@ class VentaController extends Controller
             });
         }
 
+        if ($request->filled('tipo_venta')) {
+            $query->where('ventas.idtipo_venta', $request->tipo_venta);
+        }
+
+        FiltrosEmpresaVenta::aplicar($query, $request, $usuario);
+
         // Calcular totales conservando los filtros aplicados
         $totalesQuery = clone $query;
 
@@ -578,7 +597,7 @@ class VentaController extends Controller
     ")
             ->first();
 
-        $ventas = $query->get();
+        $ventas = FiltrosEmpresaVenta::etiquetar($query->get());
 
         return [
             'ventas' => $ventas,
@@ -626,6 +645,8 @@ class VentaController extends Controller
                 'ventas.tipo_comprobante as tipo_comprobante',
                 'ventas.idcliente',
                 'ventas.id',
+                'ventas.idsucursal',
+                'ventas.nit_emisor',
                 'ventas.tipo_comprobante',
                 'ventas.serie_comprobante',
                 'ventas.num_comprobante',
@@ -697,6 +718,12 @@ class VentaController extends Controller
             });
         }
 
+        if ($request->filled('tipo_venta')) {
+            $query->where('ventas.idtipo_venta', $request->tipo_venta);
+        }
+
+        FiltrosEmpresaVenta::aplicar($query, $request, $usuario);
+
         // Calcular totales conservando los filtros aplicados
         $totalesQuery = clone $query;
 
@@ -721,7 +748,7 @@ class VentaController extends Controller
     ")
             ->first();
 
-        $ventas = $query->get();
+        $ventas = FiltrosEmpresaVenta::etiquetar($query->get());
 
         return [
             'ventas' => $ventas,
@@ -2289,6 +2316,12 @@ class VentaController extends Controller
             Factura::where('idventa', $venta->id)->exists()) {
             abort(409, 'No se puede revertir esta venta con la sesión actual.');
         }
+        if ($venta->tipo_comprobante === 'FACTURA') {
+            $intento = ReintentosFacturaSiat::ultimo($venta->id);
+            if ($intento && !in_array($intento->estado, ['RECHAZADA', 'NO_ENCONTRADA'], true)) {
+                abort(409, 'Existe un envío fiscal que debe resolverse antes de revertir esta venta.');
+            }
+        }
         $ultimaCaja = Caja::where('id', $venta->idcaja)->where('idsucursal', $venta->idsucursal)->firstOrFail();
 
         try {
@@ -2331,6 +2364,12 @@ class VentaController extends Controller
             (int) ($_SESSION['sidAlmacen'] ?? 0) !== (int) $venta->idalmacen ||
             Factura::where('idventa', $venta->id)->exists()) {
             abort(409, 'No se puede revertir esta venta con la sesión actual.');
+        }
+        if ($venta->tipo_comprobante === 'FACTURA') {
+            $intento = ReintentosFacturaSiat::ultimo($venta->id);
+            if ($intento && !in_array($intento->estado, ['RECHAZADA', 'NO_ENCONTRADA'], true)) {
+                abort(409, 'Existe un envío fiscal que debe resolverse antes de revertir esta venta.');
+            }
         }
         $ultimaCaja = Caja::where('id', $venta->idcaja)->where('idsucursal', $venta->idsucursal)->firstOrFail();
 
@@ -3422,6 +3461,389 @@ class VentaController extends Controller
         }
     }
 
+    /**
+     * Operación exclusiva sobre la venta existente. El navegador solo indica su ID.
+     * No acepta sucursal, NIT, punto de venta, monto o número enviados por el cliente.
+     */
+    private function contextoRefacturacion(Venta $venta, $usuario)
+    {
+        $rol = (int) $usuario->idrol;
+        if (!in_array($rol, [1, 2, 4], true)) abort(403, 'No tiene permiso para refacturar.');
+        if ($rol !== 4 && ((int) $usuario->idsucursal !== (int) $venta->idsucursal ||
+            ($rol === 2 && (int) $venta->idusuario !== (int) $usuario->id))) {
+            abort(403, 'No tiene permiso para facturar esta venta.');
+        }
+        if ($rol !== 4 && Carbon::parse($venta->fecha_hora, 'America/La_Paz')->toDateString() !==
+            Carbon::now('America/La_Paz')->toDateString()) {
+            abort(403, 'Solicite al superadministrador la revisión de ventas de fechas anteriores.');
+        }
+        if ($venta->tipo_comprobante !== 'FACTURA' || !in_array((int) $venta->estado, [1, 2, 4, 7], true)) {
+            abort(409, 'La venta no es una factura pendiente o se encuentra anulada.');
+        }
+        if (!ctype_digit((string) $venta->num_comprobante) || (int) $venta->num_comprobante <= 0 ||
+            strlen(ltrim((string) $venta->num_comprobante, '0')) > 10) {
+            abort(422, 'La venta no tiene un número fiscal original válido.');
+        }
+        if (FacturaFueraLinea::where('idventa', $venta->id)->exists()) {
+            abort(409, 'Existe un documento fuera de línea para esta venta. Revise su paquete de contingencia.');
+        }
+        $snapshot = json_decode((string) $venta->contexto_emisor, true);
+        if (!is_array($snapshot) || !$venta->nit_emisor ||
+            !isset($snapshot['idempresa'], $snapshot['nit'], $snapshot['codigoSucursal'],
+                $snapshot['idpuntoventa'], $snapshot['codigoPuntoVenta']) ||
+            (string) $snapshot['nit'] !== (string) $venta->nit_emisor) {
+            abort(409, 'La venta no contiene una identidad fiscal original verificable. Revise su NIT y punto de venta históricos antes de emitir.');
+        }
+        if ($rol !== 4 && (int) $usuario->idpuntoventa !== (int) $snapshot['idpuntoventa']) {
+            abort(403, 'Solicite al superadministrador la refacturación desde el punto de venta original.');
+        }
+        $sucursal = Sucursales::where('id', $venta->idsucursal)->where('condicion', 1)->first();
+        $empresa = Empresa::find($snapshot['idempresa']);
+        $pv = PuntoVenta::where('id', $snapshot['idpuntoventa'])->where('idsucursal', $venta->idsucursal)
+            ->where('estado', 1)->first();
+        if (!$sucursal || !$empresa || !$pv || !$empresa->token_siat ||
+            (int) $sucursal->idempresa !== (int) $empresa->id ||
+            (string) $snapshot['nit'] !== (string) $empresa->nit ||
+            (string) $snapshot['codigoSucursal'] !== (string) $sucursal->codigoSucursal ||
+            (string) $snapshot['codigoPuntoVenta'] !== (string) $pv->codigoPuntoVenta) {
+            abort(409, 'Cambió la configuración fiscal original de la venta. No se puede facturar con otro NIT o punto de venta.');
+        }
+        // El usuario operativo es un clon en memoria; su asignación habitual nunca se guarda.
+        $operativo = \App\Services\ContextoVentaTemporal::usuarioOperativo($usuario, $sucursal, $pv);
+        $this->validarVentaEnContexto($venta, $operativo, $sucursal, $empresa, $pv);
+        return [$operativo, $sucursal, $empresa, $pv];
+    }
+
+    public function enlaceFactura($id)
+    {
+        $usuario = Auth::user();
+        $venta = Venta::findOrFail($id);
+        $rol = (int) $usuario->idrol;
+        if (!in_array($rol, [1, 2, 4], true) ||
+            ($rol !== 4 && (int) $usuario->idsucursal !== (int) $venta->idsucursal) ||
+            ($rol === 2 && (int) $venta->idusuario !== (int) $usuario->id)) {
+            abort(403, 'No tiene permiso para consultar esta factura.');
+        }
+        $factura = Factura::where('idventa', $venta->id)->firstOrFail();
+        $xml = @simplexml_load_string((string) $factura->productos, 'SimpleXMLElement', LIBXML_NONET);
+        $nit = $xml ? trim((string) $xml->cabecera->nitEmisor) : '';
+        if ($nit === '' || !ctype_digit($nit) || !$factura->cuf || !$factura->numeroFactura ||
+            (string) $xml->cabecera->cuf !== (string) $factura->cuf ||
+            (int) $xml->cabecera->numeroFactura !== (int) $factura->numeroFactura) {
+            abort(409, 'No se pudo identificar el documento fiscal original.');
+        }
+        $host = CodigosSiatVenta::AMBIENTE === 1 ? 'https://siat.impuestos.gob.bo' : 'https://pilotosiat.impuestos.gob.bo';
+        return response()->json(['url' => $host . '/consulta/QR?' . http_build_query([
+            'nit' => $nit, 'cuf' => $factura->cuf, 'numero' => $factura->numeroFactura, 't' => 2,
+        ])]);
+    }
+
+    public function datosRefacturacion($id)
+    {
+        $venta = Venta::findOrFail($id);
+        list($operativo, $sucursal, $empresa, $pv) = $this->contextoRefacturacion($venta, Auth::user());
+        if (Factura::where('idventa', $venta->id)->exists()) {
+            abort(409, 'Esta venta ya tiene una factura registrada. Utilice Verificar o Imprimir.');
+        }
+        $intento = ReintentosFacturaSiat::ultimo($venta->id);
+        $cliente = Persona::findOrFail($venta->idcliente);
+        return response()->json([
+            'id' => (int) $venta->id,
+            'num_comprobante' => $venta->num_comprobante,
+            'total' => $venta->total,
+            'cliente' => $cliente->nombre,
+            'documento' => $cliente->num_documento,
+            'sucursal' => $sucursal->nombre,
+            'empresa' => $empresa->razonSocial,
+            'nit' => (string) $empresa->nit,
+            'punto_venta' => $pv->nombre,
+            'codigo_punto_venta' => $pv->codigoPuntoVenta,
+            'estado_intento' => $intento ? $intento->estado : null,
+            'requiere_confirmacion' => !$intento,
+        ]);
+    }
+
+    public function refacturarVenta(Request $request, $id)
+    {
+        if (!$request->ajax()) abort(401, 'Acceso no autorizado.');
+        // No utilizar un header de contexto de un formulario de venta nueva para esta operación.
+        if ($request->header('X-Venta-Contexto')) abort(400, 'Cierre la venta nueva antes de refacturar.');
+        $original = Auth::user();
+        $venta = Venta::findOrFail($id);
+        list($operativo, $sucursal, $empresa, $pv) = $this->contextoRefacturacion($venta, $original);
+        $firma = $this->firmaContextoVenta($operativo, $sucursal, $empresa, $pv);
+        $fiscales = ['scuis', 'scufd', 'scodigoControl', 'sdireccion', 'sfechaVigenciaCufd',
+            'venta_siat_contexto', 'venta_cuis_respuesta'];
+        $habitual = [];
+        foreach ($fiscales as $clave) {
+            if (array_key_exists($clave, $_SESSION)) $habitual[$clave] = $_SESSION[$clave];
+        }
+        Auth::setUser($operativo);
+        try {
+            return CodigosSiatVenta::conBloqueo($empresa, $sucursal, $pv,
+                function () use ($request, $id, $original, $operativo, $sucursal, $empresa, $pv, $firma) {
+                    // Revalidar tras adquirir el bloqueo (un segundo clic puede haber esperado).
+                    $venta = Venta::findOrFail($id);
+                    list($opActual, $sucActual, $empActual, $pvActual) = $this->contextoRefacturacion($venta, $original);
+                    if (!hash_equals($firma, $this->firmaContextoVenta($opActual, $sucActual, $empActual, $pvActual))) {
+                        abort(409, 'Cambió el contexto fiscal. Abra de nuevo la refacturación.');
+                    }
+                    $factura = Factura::where('idventa', $venta->id)->first();
+                    if ($factura) {
+                        if ((int) $factura->estado === 0) abort(409, 'La factura registrada se encuentra anulada.');
+                        return response()->json(['mensaje' => 'VALIDADA', 'idFactura' => $factura->id, 'ya_registrada' => true]);
+                    }
+                    $intento = ReintentosFacturaSiat::ultimo($venta->id);
+                    if (!$intento && !in_array($request->input('confirmar_ausencia_siat'), [true, 1, '1'], true)) {
+                        abort(409, 'Confirme en el portal SIAT del NIT original que esta factura no fue recibida antes de reintentar.');
+                    }
+                    if ($intento && !in_array($intento->estado, ['RECHAZADA', 'NO_ENCONTRADA'], true)) {
+                        // Resuelve un envío previo; nunca genera un CUF nuevo en la misma solicitud.
+                        return $this->resolverIntentoFactura($request, $venta, $intento, $empresa, $sucursal, $pv, $firma);
+                    }
+                    CodigosSiatVenta::cufdBloqueado($empresa, $sucursal, $pv, $firma);
+                    if ($intento && $intento->estado === 'NO_ENCONTRADA') {
+                        // Volver a comprobar al momento de un posible nuevo envío.
+                        if (Carbon::parse($intento->created_at)->diffInSeconds(Carbon::now()) < 60) {
+                            abort(409, 'Espere un minuto desde el intento original antes de solicitar una nueva emisión.');
+                        }
+                        $estadoActual = ReintentosFacturaSiat::consultar($intento->cuf, $empresa, $sucursal, $pv);
+                        if ($estadoActual === 'VALIDADA') {
+                            $facturaId = $this->guardarIntentoValidado($request, $venta, $intento->id);
+                            return response()->json(['mensaje' => 'VALIDADA', 'idFactura' => $facturaId, 'recuperada' => true]);
+                        }
+                        if ($estadoActual !== 'NO_ENCONTRADA') {
+                            ReintentosFacturaSiat::estado($intento->id, $estadoActual, 'No se confirmó la ausencia del CUF anterior.');
+                            abort(409, 'El estado del CUF anterior cambió o no es concluyente. No se envió una nueva factura.');
+                        }
+                    }
+                    if ($intento) {
+                        $previo = json_decode((string) $intento->datos, true);
+                        $xmlPrevio = is_array($previo) && isset($previo['productos'])
+                            ? @simplexml_load_string($previo['productos'], 'SimpleXMLElement', LIBXML_NONET) : false;
+                        if (!$xmlPrevio || (float) $xmlPrevio->cabecera->montoGiftCard > 0 ||
+                            trim((string) $xmlPrevio->cabecera->numeroTarjeta) !== '') {
+                            abort(422, 'El envío anterior contiene datos fiscales especiales o incompletos. Requiere revisión antes de refacturar.');
+                        }
+                    }
+                    $datos = $this->construirFacturaRecuperada($venta, $operativo, $sucursal, $empresa, $pv);
+                    $request->merge([
+                        'factura' => $datos,
+                        'idventa' => $venta->id,
+                        'id_cliente' => $venta->idcliente,
+                        'correo' => (Persona::findOrFail($venta->idcliente)->email ?? null),
+                    ]);
+                    return $this->emitirFacturaBloqueada($request, $operativo, $sucursal, $empresa, $pv, $firma, true);
+                });
+        } finally {
+            foreach ($fiscales as $clave) {
+                unset($_SESSION[$clave]);
+                if (array_key_exists($clave, $habitual)) $_SESSION[$clave] = $habitual[$clave];
+            }
+            Auth::setUser($original);
+        }
+    }
+
+    private function construirFacturaRecuperada(Venta $venta, $operativo, $sucursal, $empresa, $pv)
+    {
+        $cliente = Persona::findOrFail($venta->idcliente);
+        $detalles = DetalleVenta::where('idventa', $venta->id)->orderBy('id')->get();
+        $pares = \App\Services\CategoriaSiatCatalogo::homologacionesFactura($detalles->pluck('idarticulo')->all());
+        $articulos = Articulo::whereIn('id', $detalles->pluck('idarticulo')->all())->get()->keyBy('id');
+        $filas = [];
+        $actividades = [];
+        $subtotalCentavos = 0;
+        foreach ($detalles as $detalle) {
+            $articulo = $articulos->get($detalle->idarticulo);
+            $par = $pares->get($detalle->idarticulo);
+            $medida = $articulo ? Medida::where('id', $articulo->idmedida)->value('codigoClasificador') : null;
+            if (!$articulo || !$par || !is_numeric($medida) || (int) $medida <= 0 ||
+                trim((string) $articulo->codigo) === '') abort(422, 'Revise la configuración de los productos originales.');
+            // La venta guarda cantidad comercial, precio unitario y descuento en Bs por unidad.
+            // No agrupar ítems con distinto precio o descuento y no asumir que el descuento es porcentaje.
+            $modo = strtolower(trim((string) ($detalle->modo_venta ?: 'unidad')));
+            $factor = $modo === 'caja' ? (int) $articulo->unidad_envase : ($modo === 'docena' ? 12 : 1);
+            $cantidad = (float) $detalle->cantidad * $factor;
+            $precio = (float) $detalle->precio;
+            $descuento = (float) $detalle->descuento;
+            if ($factor <= 0 || $cantidad <= 0 || $precio < 0 || $descuento < 0 || $descuento > $precio ||
+                !in_array($modo, ['unidad', 'caja', 'docena', 'vip'], true)) {
+                abort(422, 'El detalle original no puede convertirse de forma segura en un detalle fiscal.');
+            }
+            $precioFiscal = round($precio, 2);
+            if (abs($precioFiscal - $precio) > 0.000001) {
+                abort(422, 'El precio original requiere más precisión. Revise la venta antes de emitir.');
+            }
+            $montoDescuento = (int) round($descuento * $cantidad * 100);
+            $base = (int) round($precioFiscal * $cantidad * 100);
+            $subtotal = $base - $montoDescuento;
+            $subtotalCentavos += $subtotal;
+            $actividades[] = $par->actividadEconomica;
+            $filas[] = ['detalle' => [
+                'actividadEconomica' => $par->actividadEconomica,
+                'codigoProductoSin' => $par->codigoProductoSin,
+                'codigoProducto' => (string) $articulo->codigo,
+                'descripcion' => (string) $articulo->nombre,
+                'cantidad' => $cantidad,
+                'unidadMedida' => $medida,
+                'precioUnitario' => number_format($precioFiscal, 2, '.', ''),
+                'montoDescuento' => number_format($montoDescuento / 100, 2, '.', ''),
+                'subTotal' => number_format($subtotal / 100, 2, '.', ''),
+                'numeroSerie' => null,
+                'numeroImei' => null,
+            ]];
+        }
+        $totalCentavos = (int) round((float) $venta->total * 100);
+        $adicional = $subtotalCentavos - $totalCentavos;
+        if (!$filas || $totalCentavos <= 0 || $adicional < 0) {
+            abort(422, 'Los importes de la venta original no cuadran. No se enviará un importe diferente.');
+        }
+        // Reconciliar también el descuento guardado por Venta.vue (Bs/unidad × cantidad comercial).
+        // En cajas/docenas el original no multiplica ese campo por el envase, pero sí calcula el total así.
+        $descuentoComercial = 0;
+        foreach ($detalles as $detalle) {
+            $descuentoComercial += (float) $detalle->descuento * (float) $detalle->cantidad;
+        }
+        $adicionalGuardado = (int) round(((float) $venta->descuento_total - $descuentoComercial) * 100);
+        if (abs($adicionalGuardado - $adicional) > 2) {
+            abort(422, 'El detalle, descuento o presentación original no coincide con el total registrado. Revise los datos antes de facturar.');
+        }
+
+        $tipoDocumento = (int) $cliente->tipo_documento;
+        $documento = trim((string) $cliente->num_documento);
+        $nombre = trim((string) $cliente->nombre);
+        if (!in_array($tipoDocumento, [1, 2, 3, 4, 5], true) || $documento === '' || $nombre === '') {
+            abort(422, 'El cliente original no tiene datos de facturación completos.');
+        }
+        $codigoExcepcion = 0;
+        if ($tipoDocumento === 5) {
+            if (in_array($documento, ['99001', '99002', '99003'], true)) {
+                $codigoExcepcion = 1;
+            } else {
+                $res = (new SiatController())->verificarNit($sucursal->codigoSucursal, $documento, $empresa->nit, $empresa->token_siat);
+                if (empty($res->RespuestaVerificarNit->transaccion)) {
+                    abort(422, 'No se pudo confirmar el NIT del cliente original. Revise sus datos con SIAT.');
+                }
+            }
+        }
+        $codigoPago = ReintentosFacturaSiat::metodoPago($venta, $empresa, $sucursal, $pv);
+        $leyenda = ReintentosFacturaSiat::leyenda($actividades, $empresa, $sucursal, $pv);
+        $total = number_format($totalCentavos / 100, 2, '.', '');
+        $cabecera = [
+            'nitEmisor' => (string) $empresa->nit,
+            'razonSocialEmisor' => $empresa->razonSocial,
+            'municipio' => $sucursal->departamento,
+            'telefono' => $empresa->telefono,
+            'numeroFactura' => str_pad((string) (int) $venta->num_comprobante, 5, '0', STR_PAD_LEFT),
+            'cuf' => '',
+            'cufd' => '',
+            'codigoSucursal' => $sucursal->codigoSucursal,
+            'direccion' => $sucursal->direccion,
+            'codigoPuntoVenta' => $pv->codigoPuntoVenta,
+            'fechaEmision' => '',
+            'nombreRazonSocial' => $nombre,
+            'codigoTipoDocumentoIdentidad' => $tipoDocumento,
+            'numeroDocumento' => $documento,
+            'complemento' => $tipoDocumento === 1 ? ($cliente->complemento_id ?: null) : null,
+            'codigoCliente' => $documento,
+            'codigoMetodoPago' => $codigoPago,
+            'numeroTarjeta' => null,
+            'montoTotal' => $total,
+            'montoTotalSujetoIva' => $total,
+            'codigoMoneda' => 1,
+            'tipoCambio' => 1,
+            'montoTotalMoneda' => $total,
+            'montoGiftCard' => null,
+            'descuentoAdicional' => number_format($adicional / 100, 2, '.', ''),
+            'codigoExcepcion' => $codigoExcepcion,
+            'cafc' => null,
+            'leyenda' => $leyenda,
+            'usuario' => $operativo->usuario,
+            'codigoDocumentoSector' => 1,
+        ];
+        return ['factura' => array_merge([['cabecera' => $cabecera]], $filas)];
+    }
+
+    private function resolverIntentoFactura(Request $request, Venta $venta, $intento, $empresa, $sucursal, $pv, $firma)
+    {
+        if ((string) $intento->nit !== (string) $empresa->nit ||
+            (string) $intento->codigo_sucursal !== (string) $sucursal->codigoSucursal ||
+            (string) $intento->codigo_punto_venta !== (string) $pv->codigoPuntoVenta) {
+            abort(409, 'El intento anterior tiene otra identidad fiscal. Revise su estado con la empresa original.');
+        }
+        if ($intento->estado === 'ANULADA') abort(409, 'SIAT informó que el documento anterior está anulado. Requiere revisión.');
+        CodigosSiatVenta::cufdBloqueado($empresa, $sucursal, $pv, $firma);
+        $estado = ReintentosFacturaSiat::consultar($intento->cuf, $empresa, $sucursal, $pv);
+        if ($estado === 'VALIDADA') {
+            $id = $this->guardarIntentoValidado($request, $venta, $intento->id);
+            return response()->json(['mensaje' => 'VALIDADA', 'idFactura' => $id, 'recuperada' => true]);
+        }
+        if ($estado === 'NO_ENCONTRADA') {
+            // Una consulta negativa no genera otra factura automáticamente.
+            ReintentosFacturaSiat::estado($intento->id, 'NO_ENCONTRADA', 'SIAT: CUF no encontrado');
+            return response()->json([
+                'mensaje' => 'SIAT no encontró el CUF anterior. Confirme nuevamente para generar una nueva solicitud de la misma venta.',
+                'estado' => 'NO_ENCONTRADA',
+            ]);
+        }
+        ReintentosFacturaSiat::estado($intento->id, $estado, 'Estado del CUF anterior: ' . $estado);
+        return response()->json([
+            'mensaje' => 'El estado de la factura anterior no permite un nuevo envío. No se creó otra factura.',
+            'estado' => $estado,
+        ], 409);
+    }
+
+    private function guardarIntentoValidado(Request $request, Venta $venta, $intentoId)
+    {
+        return DB::transaction(function () use ($request, $venta, $intentoId) {
+            $actual = Venta::where('id', $venta->id)->lockForUpdate()->firstOrFail();
+            if ((int) $actual->estado === 0) abort(409, 'La venta se anuló durante el envío. Revise el CUF conservado.');
+            $intento = DB::table('siat_intentos_factura')->where('id', $intentoId)
+                ->where('idventa', $actual->id)->first();
+            $p = $intento ? json_decode($intento->datos, true) : null;
+            if (!is_array($p) || !isset($p['productos'], $p['numeroFactura'], $p['cufd'], $p['codigoControl'],
+                $p['fechaEmision'], $p['montoTotal'], $p['montoTotalSujetoIva'], $p['codigoMetodoPago'])) {
+                abort(500, 'El CUF fue validado pero faltan datos locales. Revise el intento; no vuelva a emitir.');
+            }
+            if ((int) ($p['idcliente'] ?? 0) !== (int) $actual->idcliente ||
+                (int) $p['numeroFactura'] !== (int) $actual->num_comprobante ||
+                (string) $intento->nit !== (string) $actual->nit_emisor) {
+                abort(409, 'La venta cambió después del envío. El CUF está conservado para revisión; no vuelva a emitir.');
+            }
+            $existente = Factura::where('idventa', $actual->id)->first();
+            if ($existente) {
+                if ((string) $existente->cuf !== (string) $intento->cuf) abort(409, 'Hay otra factura registrada para esta venta. Revise ambos CUF.');
+                ReintentosFacturaSiat::estado($intentoId, 'VALIDADA');
+                return $existente->id;
+            }
+            $respuesta = $this->insertarFactura($request, $actual->idcliente, $actual->id, $p['numeroFactura'],
+                $intento->cuf, $p['cufd'], $p['codigoControl'], $p['correo'] ?? null, $p['fechaEmision'],
+                $p['codigoMetodoPago'], $p['montoTotal'], $p['montoTotalSujetoIva'], $p['descuentoAdicional'] ?? 0, $p['productos']);
+            if (!$respuesta->getData()->success) abort(500, 'SIAT validó la factura pero no se pudo registrar localmente. No reenvíe la factura.');
+            // Recuperar solo el estado comercial pendiente de facturación, nunca cobrar de nuevo.
+            if (in_array((int) $actual->estado, [4, 7], true)) {
+                if ((int) $actual->idtipo_venta === 2) {
+                    $saldo = CuotasCredito::where('idcredito', $actual->id)->orderBy('numero_cuota', 'desc')->value('saldo_restante');
+                    $actual->estado = (float) ($saldo === null ? $actual->total : $saldo) <= 0 ? 1 : 2;
+                } else {
+                    $actual->estado = 1;
+                }
+                $actual->save();
+            }
+            ReintentosFacturaSiat::estado($intentoId, 'VALIDADA');
+            return $respuesta->getData()->id;
+        });
+    }
+
+    private function marcarFacturaPendiente(Venta $venta)
+    {
+        // No modificar una venta anulada ni una venta con una factura ya registrada.
+        if (!Factura::where('idventa', $venta->id)->exists()) {
+            Venta::where('id', $venta->id)->whereIn('estado', [1, 2, 4, 7])
+                ->update(['estado' => (int) $venta->idtipo_venta === 2 ? 7 : 4]);
+        }
+    }
+
     public function emitirFactura(Request $request)
     {
         $user = Auth::user();
@@ -3433,7 +3855,7 @@ class VentaController extends Controller
             });
     }
 
-    private function emitirFacturaBloqueada(Request $request, $user, $sucursal, $empresa, $pv, $firma)
+    private function emitirFacturaBloqueada(Request $request, $user, $sucursal, $empresa, $pv, $firma, $refacturacion = false)
     {
         $puntoVenta = $pv->codigoPuntoVenta;
         $codnit = $empresa->nit;
@@ -3454,6 +3876,14 @@ class VentaController extends Controller
         if ($venta->tipo_comprobante !== 'FACTURA' || (int) $venta->estado === 0 ||
             Factura::where('idventa', $venta->id)->exists()) {
             abort(409, 'La venta no está disponible para emitir una nueva factura.');
+        }
+        if (FacturaFueraLinea::where('idventa', $venta->id)->exists()) {
+            abort(409, 'Existe una factura fuera de línea para esta venta. Revise la contingencia.');
+        }
+        $intentoAnterior = ReintentosFacturaSiat::ultimo($venta->id);
+        if ($intentoAnterior && (!$refacturacion ||
+            !in_array($intentoAnterior->estado, ['RECHAZADA', 'NO_ENCONTRADA'], true))) {
+            abort(409, 'Ya existe un intento fiscal de esta venta. Use Facturar nuevamente para revisar su estado.');
         }
         $valores = $datos['factura'][0]['cabecera'] ?? null;
         if (!is_array($valores) ||
@@ -3543,42 +3973,47 @@ class VentaController extends Controller
         $montoTotalSujetoIva = $valores['montoTotalSujetoIva'];
         $descuentoAdicional = $valores['descuentoAdicional'];
 
-        require_once "SiatController.php";
-        $siat = new SiatController();
-        $resFactura = $siat->recepcionFactura($archivo, $fechaEmision, $hashArchivo, $puntoVenta, $codSucursal, $codnit, $token);
-        //dd($resFactura);
+        // Conservar el CUF y el XML exactos ANTES del envío. Si se pierde la respuesta,
+        // la refacturación consultará este CUF y podrá recuperar la factura sin duplicarla.
+        $intentoId = ReintentosFacturaSiat::registrar($venta, $user, $empresa, $sucursal, $pv, $cuf, [
+            'idcliente' => $id_cliente,
+            'numeroFactura' => $numeroFactura,
+            'cufd' => $cufd,
+            'codigoControl' => $codigoControl,
+            'correo' => $correo,
+            'fechaEmision' => $fechaEmision,
+            'codigoMetodoPago' => $codigoMetodoPago,
+            'montoTotal' => $montoTotal,
+            'montoTotalSujetoIva' => $montoTotalSujetoIva,
+            'descuentoAdicional' => $descuentoAdicional,
+            'productos' => $productos,
+        ]);
 
-        $idFactura = null;
-        $mensaje = 'SIAT no devolvió una respuesta concluyente. Verifique el estado de la factura antes de reintentar.';
-        if (!isset($resFactura->RespuestaServicioFacturacion->codigoDescripcion)) {
-            return response()->json(['mensaje' => $mensaje, 'idFactura' => null], 502);
+        $siat = new SiatController();
+        try {
+            $resFactura = $siat->recepcionFactura($archivo, $fechaEmision, $hashArchivo,
+                $puntoVenta, $codSucursal, $codnit, $token);
+        } catch (\Throwable $e) {
+            ReintentosFacturaSiat::estado($intentoId, 'INCIERTA', 'No se recibió respuesta concluyente.');
+            $this->marcarFacturaPendiente($venta);
+            return response()->json(['mensaje' => 'No se confirmó el envío. Use Facturar nuevamente para consultar el CUF anterior.',
+                'idFactura' => null, 'estado' => 'INCIERTA'], 502);
         }
 
-        if ($resFactura->RespuestaServicioFacturacion->codigoDescripcion === "VALIDADA") {
-            $mensaje = $resFactura->RespuestaServicioFacturacion->codigoDescripcion;
-            $facturaResponse = $this->insertarFactura(
-                $request,
-                $id_cliente,
-                $idventa,
-                $numeroFactura,
-                $cuf,
-                $cufd,
-                $codigoControl,
-                $correo,
-                $fechaEmision,
-                $codigoMetodoPago,
-                $montoTotal,
-                $montoTotalSujetoIva,
-                $descuentoAdicional,
-                $productos
-            );
+        $r = $resFactura->RespuestaServicioFacturacion ?? null;
+        $idFactura = null;
+        $esDuplicado = false;
+        $mensaje = 'SIAT no devolvió una respuesta concluyente. Consulte el CUF anterior desde Facturar nuevamente.';
+        if (!$r || !isset($r->codigoDescripcion)) {
+            ReintentosFacturaSiat::estado($intentoId, 'INCIERTA', $mensaje);
+            $this->marcarFacturaPendiente($venta);
+            return response()->json(['mensaje' => $mensaje, 'idFactura' => null, 'estado' => 'INCIERTA'], 502);
+        }
 
-            // Verificar si la factura se insertó correctamente y obtener el ID
-            if ($facturaResponse->getData()->success) {
-                $idFactura = $facturaResponse->getData()->id;
-            } else {
-                $mensaje = "Error al insertar la factura";
-            }
+        if ($r->codigoDescripcion === "VALIDADA" && !empty($r->transaccion)) {
+            // Si falla el almacenamiento local el intento queda ENVIANDO y puede recuperarse consultando.
+            $mensaje = "VALIDADA";
+            $idFactura = $this->guardarIntentoValidado($request, $venta, $intentoId);
         } else if ($resFactura->RespuestaServicioFacturacion->codigoDescripcion === "RECHAZADA") {
             $lista = $resFactura->RespuestaServicioFacturacion->mensajesList ?? [];
             if (!is_array($lista) || isset($lista['descripcion'])) {
@@ -3605,13 +4040,22 @@ class VentaController extends Controller
                 'fechaEmision' => $fechaEmision,
                 'codigos' => $codigosError,
             ]);
+            // Un mensaje de factura/CUF duplicado debe verificarse en SIAT antes de otro envío.
+            $esDuplicado = !$mensajes || preg_match('/DUPLIC|YA EXISTE|YA SE ENCUENTRA|YA HA SIDO|YA FUE|REGISTRAD[OA] PREVIAMENTE|REPETID/i', $mensaje);
+            ReintentosFacturaSiat::estado($intentoId, $esDuplicado ? 'INCIERTA' : 'RECHAZADA', $mensaje);
+            $this->marcarFacturaPendiente($venta);
             if (array_intersect(['1002', '1003'], $codigosError)) {
                 // Invalidar para la próxima operación, nunca reenviar automáticamente.
                 CodigosSiatVenta::invalidarCufdBloqueado($empresa, $sucursal, $pv, $cufd);
             }
+        } else {
+            ReintentosFacturaSiat::estado($intentoId, 'INCIERTA', $mensaje);
+            $this->marcarFacturaPendiente($venta);
+            return response()->json(['mensaje' => $mensaje, 'idFactura' => null, 'estado' => 'INCIERTA'], 502);
         }
 
-        return response()->json(['mensaje' => $mensaje, 'idFactura' => $idFactura]);
+        return response()->json(['mensaje' => $mensaje, 'idFactura' => $idFactura,
+            'estado' => $idFactura ? 'VALIDADA' : ($esDuplicado ? 'INCIERTA' : 'RECHAZADA')]);
 
     }
 
@@ -5638,6 +6082,10 @@ class VentaController extends Controller
             Auth::setUser($usuario);
             list($sucursal, $empresa, $punto) = $this->contextoOperativo($usuario, $venta->tipo_comprobante === 'FACTURA');
             $this->validarVentaEnContexto($venta, $usuario, $sucursal, $empresa, $punto);
+            if ($venta->tipo_comprobante === 'FACTURA' &&
+                (in_array((int) $venta->estado, [4, 7], true) || ReintentosFacturaSiat::ultimo($venta->id))) {
+                abort(409, 'Use Facturar nuevamente. El pago y los datos de la venta original no deben modificarse.');
+            }
             $estadoAnterior = $venta->estado;
             $venta->idtipo_pago = $request->idtipo_pago;
 
