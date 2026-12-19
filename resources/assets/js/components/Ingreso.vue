@@ -23,15 +23,50 @@
         <div class="info-tip">
           <i class="pi pi-info-circle"></i>
           <span>
-            Filtre por usuario, almacén, tipo de comprobante, número de comprobante o fecha.
+            <template v-if="Number(idrol) === 4">Filtre por empresa, sucursal, almacén, usuario, comprobante o fecha.</template>
+            <template v-else>Filtre por usuario, almacén, tipo de comprobante, número de comprobante o fecha.</template>
           </span>
         </div>
+        <div v-if="Number(idrol) === 4" class="filtros-compras">
+          <div class="field">
+            <label for="filtroEmpresaCompra">Empresa</label>
+            <select id="filtroEmpresaCompra" v-model="filtroEmpresa" @change="cambiarFiltroEmpresa"
+              :disabled="cargandoFiltrosCompras" class="p-inputtext p-component p-inputtext-sm input-full">
+              <option value="">Todas las empresas</option>
+              <option v-for="empresa in empresasFiltro" :key="empresa.nit" :value="empresa.nit">
+                {{ empresa.nombre }} — {{ empresa.nit }}
+              </option>
+              <option v-if="hayComprasSinEmpresa" value="sin_identificar">Sin empresa identificada</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filtroSucursalCompra">Sucursal</label>
+            <select id="filtroSucursalCompra" v-model="filtroSucursal" @change="cambiarFiltroSucursal"
+              :disabled="cargandoFiltrosCompras" class="p-inputtext p-component p-inputtext-sm input-full">
+              <option value="">Todas las sucursales</option>
+              <option v-for="sucursal in sucursalesFiltradas" :key="sucursal.id" :value="sucursal.id">
+                {{ sucursal.nombre }}
+              </option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filtroAlmacenCompra">Almacén</label>
+            <select id="filtroAlmacenCompra" v-model="filtroAlmacen" @change="listarIngreso(1, buscar)"
+              :disabled="cargandoFiltrosCompras" class="p-inputtext p-component p-inputtext-sm input-full">
+              <option value="">Todos los almacenes</option>
+              <option v-for="almacen in almacenesFiltrados" :key="almacen.id" :value="almacen.id">
+                {{ almacen.nombre }}
+              </option>
+            </select>
+          </div>
+        </div>
+
         <div class="toolbar-container" style="margin-top: 0; padding-top: 0;">
 
           <div class="search-bar">
             <span class="p-input-icon-left">
               <i class="pi pi-search" />
-              <InputText v-model="buscar" @keyup="listarIngreso(1, buscar)" placeholder="Buscar en todos los campos..."
+              <InputText v-model="buscar" @input="listarIngreso(1, buscar)" placeholder="Buscar en todos los campos..."
                 class="p-inputtext-sm input-full" />
             </span>
           </div>
@@ -44,7 +79,7 @@
           </div>
         </div>
 
-        <DataTable :value="arrayIngreso" :paginator="false" responsiveLayout="scroll"
+        <DataTable :value="arrayIngreso" :loading="cargandoListadoCompras" :paginator="false" responsiveLayout="scroll"
           class="p-datatable-gridlines p-datatable-sm tabla-pro">
           <Column header="Acciones">
             <template #body="slotProps">
@@ -65,6 +100,13 @@
 
             </template>
           </Column>
+          <Column v-if="Number(idrol) === 4" field="nombre_empresa" header="Empresa">
+            <template #body="slotProps">
+              <span>{{ slotProps.data.nombre_empresa }}</span>
+              <small v-if="slotProps.data.nit_empresa" class="d-block text-muted">{{ slotProps.data.nit_empresa }}</small>
+            </template>
+          </Column>
+          <Column v-if="Number(idrol) === 4" field="nombre_sucursal" header="Sucursal" />
           <Column field="usuario" header="Usuario" class="hidden md:table-cell" />
           <Column field="nombre_almacen" header="Almacén" class="hidden md:table-cell" />
           <Column field="tipo_comprobante" header="Tipo Comprobante" class="hidden md:table-cell" />
@@ -90,7 +132,7 @@
           </Column>
         </DataTable>
 
-        <Paginator v-if="pagination.last_page > 1" :rows="pagination.per_page" :totalRecords="pagination.total"
+        <Paginator v-if="pagination.last_page > 1 && !cargandoListadoCompras" :rows="pagination.per_page" :totalRecords="pagination.total"
           :first="(pagination.current_page - 1) * pagination.per_page" @page="onPageChange"
           template="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink" class="mt-3" />
       </div>
@@ -277,6 +319,16 @@ export default {
       },
       offset: 3,
       buscar: "",
+      filtroEmpresa: '',
+      filtroSucursal: '',
+      filtroAlmacen: '',
+      empresasFiltro: [],
+      sucursalesFiltro: [],
+      almacenesFiltro: [],
+      hayComprasSinEmpresa: false,
+      cargandoFiltrosCompras: false,
+      cargandoListadoCompras: false,
+      versionConsultaCompras: 0,
       criterioA: "nombre",
       buscarA: "",
       arrayArticulo: [],
@@ -288,6 +340,28 @@ export default {
     };
   },
   computed: {
+    sucursalesFiltradas() {
+      if (!this.filtroEmpresa) return this.sucursalesFiltro;
+      if (this.filtroEmpresa === 'sin_identificar') {
+        return this.sucursalesFiltro.filter(s => s.sin_identificar);
+      }
+      return this.sucursalesFiltro.filter(s =>
+        (s.nits || []).some(nit => String(nit) === String(this.filtroEmpresa))
+      );
+    },
+    almacenesFiltrados() {
+      return this.almacenesFiltro.filter(almacen =>
+        (almacen.contextos || []).some(contexto => {
+          const coincideEmpresa = !this.filtroEmpresa ||
+            (this.filtroEmpresa === 'sin_identificar'
+              ? !contexto.nit
+              : String(contexto.nit) === String(this.filtroEmpresa));
+          const coincideSucursal = !this.filtroSucursal ||
+            Number(contexto.idsucursal) === Number(this.filtroSucursal);
+          return coincideEmpresa && coincideSucursal;
+        })
+      );
+    },
     isActived: function () {
       return this.pagination.current_page;
     },
@@ -410,8 +484,37 @@ export default {
     },
     resetBuscar() {
       this.buscar = "";
+      this.filtroEmpresa = '';
+      this.filtroSucursal = '';
+      this.filtroAlmacen = '';
       this.listarIngreso(1, this.buscar);
-      this.toastSuccess("Búsqueda limpiada");
+      this.toastSuccess("Filtros limpiados");
+    },
+    cambiarFiltroEmpresa() {
+      this.filtroSucursal = '';
+      this.filtroAlmacen = '';
+      return this.listarIngreso(1, this.buscar);
+    },
+    cambiarFiltroSucursal() {
+      this.filtroAlmacen = '';
+      return this.listarIngreso(1, this.buscar);
+    },
+    async cargarFiltrosCompras() {
+      if (Number(this.idrol) !== 4) return;
+      this.cargandoFiltrosCompras = true;
+      try {
+        const response = await axios.get('/ingreso/filtros-empresa');
+        const datos = response.data;
+        this.empresasFiltro = datos.empresas || [];
+        this.sucursalesFiltro = datos.sucursales || [];
+        this.almacenesFiltro = datos.almacenes || [];
+        this.hayComprasSinEmpresa = !!datos.hay_sin_identificar;
+      } catch (error) {
+        console.error('Error al cargar los filtros de compras:', error);
+        this.toastError('No se pudieron cargar las empresas y almacenes. Recargue la página.');
+      } finally {
+        this.cargandoFiltrosCompras = false;
+      }
     },
     onPageChange(event) {
       const page = Math.floor(event.first / event.rows) + 1;
@@ -472,24 +575,42 @@ export default {
       }
     },
     listarIngresosTabla(dato) {
-      const page = dato.page;
-      const buscar = dato.buscar;
-      this.listarIngreso(page, buscar);
+      // Al guardar, conservar los filtros y búsqueda del listado.
+      return this.listarIngreso(1, this.buscar);
     },
     async listarIngreso(page, buscar) {
+      const version = ++this.versionConsultaCompras;
+      this.cargandoListadoCompras = true;
+      this.arrayIngreso = [];
+      const params = { page: page || 1, buscar: buscar || '' };
+      if (Number(this.idrol) === 4) {
+        if (this.filtroEmpresa) params.empresa_nit = this.filtroEmpresa;
+        if (this.filtroSucursal) params.sucursal_id = this.filtroSucursal;
+        if (this.filtroAlmacen) params.almacen_id = this.filtroAlmacen;
+      }
       try {
-        const url = `/ingreso?page=${page}&buscar=${buscar}`;
-        const response = await axios.get(url);
-        this.arrayIngreso = response.data.ingresos.data;
-        this.pagination = response.data.pagination;
-        this.idrol = response.data.idrol;
-      } catch (error) { }
+        const response = await axios.get('/ingreso', { params });
+        if (version !== this.versionConsultaCompras) return;
+        const datos = response.data;
+        if (!datos.ingresos || !Array.isArray(datos.ingresos.data) || !datos.pagination) {
+          throw new Error('Respuesta inválida del listado de compras.');
+        }
+        this.arrayIngreso = datos.ingresos.data;
+        this.pagination = datos.pagination;
+        this.idrol = datos.idrol;
+      } catch (error) {
+        if (version !== this.versionConsultaCompras) return;
+        this.arrayIngreso = [];
+        this.pagination = { total: 0, current_page: 1, per_page: 11, last_page: 0, from: 0, to: 0 };
+        console.error('Error al listar compras:', error);
+        this.toastError('No se pudo consultar el listado de compras.');
+      } finally {
+        if (version === this.versionConsultaCompras) this.cargandoListadoCompras = false;
+      }
     },
 
     cambiarPagina(page, buscar) {
-      let me = this;
-      me.pagination.current_page = page;
-      me.listarIngreso(page, buscar);
+      return this.listarIngreso(page, buscar);
     },
     encuentra(id) {
       var sw = 0;
@@ -647,7 +768,7 @@ export default {
         if (result.value) {
           this.isLoading = true;
           await axios.put("/ingreso/desactivar", { id: id });
-          await this.listarIngreso(1, "");
+          await this.listarIngreso(1, this.buscar);
           this.toastSuccess("La compra ha sido anulada con éxito.");
         }
       } catch (error) {
@@ -664,6 +785,7 @@ export default {
         this.datosConfiguracion(),
         this.listarIngreso(1, this.buscar),
       ]);
+      await this.cargarFiltrosCompras();
       this.handleResize();
 
       window.addEventListener("keydown", this.atajoButton);
@@ -675,12 +797,39 @@ export default {
     window.removeEventListener("resize", this.handleResize);
   },
   beforeDestroy() {
+    this.versionConsultaCompras += 1;
     window.removeEventListener("resize", this.handleResize);
   },
 };
 </script>
 
 <style scoped>
+.filtros-compras {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin-bottom: 12px;
+}
+.filtros-compras .field {
+  flex: 0 1 250px;
+  min-width: 180px;
+}
+.filtros-compras label {
+  display: block;
+  font-size: 12px;
+  font-weight: bold;
+  margin-bottom: 4px;
+}
+.filtros-compras select {
+  width: 100%;
+}
+@media (max-width: 575px) {
+  .filtros-compras .field {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+}
 .info-tip {
   display: flex;
   align-items: center;

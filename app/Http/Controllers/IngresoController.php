@@ -18,11 +18,14 @@ use Exception;
 use App\Inventario;
 use App\MovimientoInventario;
 use App\Services\MovimientoInventarioService;
+use App\Services\ContextoEmpresaIngreso;
 
 class IngresoController extends Controller
 {
     public function generarNotaIngreso($idIngreso)
     {
+        ContextoEmpresaIngreso::autorizarIngreso(Ingreso::findOrFail($idIngreso), auth()->user());
+
         $ingreso = Ingreso::join(
             "personas",
             "ingresos.idproveedor",
@@ -77,6 +80,8 @@ class IngresoController extends Controller
     }
     public function generarPdfBoleta($idIngreso)
     {
+        ContextoEmpresaIngreso::autorizarIngreso(Ingreso::findOrFail($idIngreso), auth()->user());
+
         $ingreso = Ingreso::join(
             "personas",
             "ingresos.idproveedor",
@@ -128,6 +133,11 @@ class IngresoController extends Controller
         return $pdf->download("venta.pdf"); // Devuelve el PDF
     }
 
+    public function filtrosEmpresaCompras()
+    {
+        return response()->json(ContextoEmpresaIngreso::opciones(auth()->user()));
+    }
+
     public function index(Request $request)
     {
         if (!$request->ajax()) {
@@ -137,14 +147,15 @@ class IngresoController extends Controller
         $buscar = $request->buscar;
 
         $usuario = \Auth::user();
-        $idrol = $usuario->idrol;
-        $idsucursal = $usuario->idsucursal;
 
-        $query = Ingreso::join("users", "ingresos.idusuario", "=", "users.id")
-            ->join("sucursales", "users.idsucursal", "=", "sucursales.id")
-            ->join("almacens", "ingresos.idalmacen", "=", "almacens.id")
+        $query = Ingreso::leftJoin("users", "ingresos.idusuario", "=", "users.id")
+            ->leftJoin("sucursales", "ingresos.idsucursal", "=", "sucursales.id")
+            ->leftJoin("almacens", "ingresos.idalmacen", "=", "almacens.id")
             ->select(
                 "ingresos.id",
+                "ingresos.idsucursal",
+                "ingresos.idalmacen",
+                "ingresos.nit_empresa",
                 "ingresos.tipo_comprobante",
                 "ingresos.serie_comprobante",
                 "ingresos.num_comprobante",
@@ -155,13 +166,11 @@ class IngresoController extends Controller
                 "users.usuario",
                 "sucursales.nombre as nombre_sucursal",
                 "almacens.nombre_almacen as nombre_almacen",
-                "descuento_global"
+                "ingresos.descuento_global"
             );
 
-        // Filtro por rol
-        if ($idrol == 1) {
-            $query->where('users.idsucursal', $idsucursal);
-        }
+        // La identidad del ingreso corresponde al almacén/sucursal al registrarlo.
+        ContextoEmpresaIngreso::aplicarFiltros($query, $request, $usuario);
 
         // Búsqueda global en múltiples campos
         if (!empty($buscar)) {
@@ -172,6 +181,7 @@ class IngresoController extends Controller
                     ->orWhere("ingresos.fecha_hora", "like", "%" . $buscar . "%")
                     ->orWhere("ingresos.total", "like", "%" . $buscar . "%")
                     ->orWhere("users.usuario", "like", "%" . $buscar . "%")
+                    ->orWhere("ingresos.nit_empresa", "like", "%" . $buscar . "%")
                     ->orWhere("sucursales.nombre", "like", "%" . $buscar . "%")
                     ->orWhere("almacens.nombre_almacen", "like", "%" . $buscar . "%");
             });
@@ -181,6 +191,7 @@ class IngresoController extends Controller
         }
 
         $ingresos = $query->orderBy("ingresos.id", "desc")->paginate($perPage);
+        ContextoEmpresaIngreso::etiquetar($ingresos->getCollection());
 
         return [
             "pagination" => [
@@ -204,8 +215,9 @@ class IngresoController extends Controller
         }
 
         $id = $request->id;
+        ContextoEmpresaIngreso::autorizarIngreso(Ingreso::findOrFail($id), auth()->user());
 
-        $ingreso = Ingreso::join("users", "ingresos.idusuario", "=", "users.id")
+        $ingreso = Ingreso::leftJoin("users", "ingresos.idusuario", "=", "users.id")
             ->select(
                 "ingresos.id",
                 "ingresos.tipo_comprobante",
@@ -232,6 +244,7 @@ class IngresoController extends Controller
         }
 
         $id = $request->id;
+        ContextoEmpresaIngreso::autorizarIngreso(Ingreso::findOrFail($id), auth()->user());
 
         $detalles = DetalleIngreso::join(
             "articulos",
@@ -263,9 +276,13 @@ class IngresoController extends Controller
         try {
             DB::beginTransaction();
 
+            $idalmacen = $request->almacenSeleccionado["id"] ?? null;
+            $contextoEmpresa = ContextoEmpresaIngreso::porAlmacen($idalmacen, auth()->user());
+
             $ultimaCaja = Caja::latest()->first();
 
             if (!$ultimaCaja || $ultimaCaja->estado != "1") {
+                DB::rollBack();
                 return response()->json(
                     [
                         "status" => "error",
@@ -297,7 +314,9 @@ class IngresoController extends Controller
             $ingreso->frecuencia_cuotas =
                 $request->form_cuotas["frecuencia_pagos"] ?? 0;
             $ingreso->estado = true;
-            $ingreso->idalmacen = $request->almacenSeleccionado["id"] ?? null;
+            $ingreso->idalmacen = $idalmacen;
+            $ingreso->idsucursal = $contextoEmpresa['idsucursal'];
+            $ingreso->nit_empresa = $contextoEmpresa['nit'];
             $ingreso->idcaja = $ultimaCaja->id;
             $ingreso->descuento_global = $request->descuento_global ?? 0;
             $ingreso->num_cuotas = $request->form_cuotas["num_cuotas"] ?? 0;
@@ -370,6 +389,11 @@ class IngresoController extends Controller
             );
         } catch (\Exception $e) {
             DB::rollBack();
+            if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+                return response()->json([
+                    'success' => false, 'message' => $e->getMessage(), 'error' => $e->getMessage()
+                ], $e->getStatusCode());
+            }
             return response()->json(
                 [
                     "status" => "error",
@@ -404,6 +428,7 @@ class IngresoController extends Controller
             DB::beginTransaction();
 
             $idalmacen = (int) $request->idalmacen;
+            $contextoEmpresa = ContextoEmpresaIngreso::porAlmacen($idalmacen, auth()->user());
 
             // Fecha efectiva de la operación.
             $fechaMovimiento = now()->setTimezone("America/La_Paz");
@@ -429,6 +454,8 @@ class IngresoController extends Controller
             $ingreso->impuesto = $request->impuesto;
             $ingreso->total = $request->total;
             $ingreso->idalmacen = $idalmacen;
+            $ingreso->idsucursal = $contextoEmpresa['idsucursal'];
+            $ingreso->nit_empresa = $contextoEmpresa['nit'];
             $ingreso->estado = 1;
             $ingreso->idcaja = $ultimaCaja ? $ultimaCaja->id : null;
             $ingreso->descuento_global = 0;
@@ -619,6 +646,11 @@ class IngresoController extends Controller
         } catch (\Throwable $e) {
 
             DB::rollBack();
+            if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+                return response()->json([
+                    'success' => false, 'message' => $e->getMessage(), 'error' => $e->getMessage()
+                ], $e->getStatusCode());
+            }
 
             \Log::error("Error registro ingreso", [
                 'error' => $e->getMessage()
@@ -653,6 +685,7 @@ class IngresoController extends Controller
             $ingreso = Ingreso::where('id', $request->id)
                 ->lockForUpdate()
                 ->firstOrFail();
+            ContextoEmpresaIngreso::autorizarIngreso($ingreso, auth()->user());
 
             // Evitar doble anulación.
             if ((int) $ingreso->estado === 0) {
@@ -876,6 +909,11 @@ class IngresoController extends Controller
         } catch (\Throwable $e) {
 
             DB::rollBack();
+            if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+                return response()->json([
+                    'success' => false, 'message' => $e->getMessage(), 'error' => $e->getMessage()
+                ], $e->getStatusCode());
+            }
 
             \Log::error('Error al anular ingreso', [
                 'idingreso' => $request->id,
@@ -892,10 +930,12 @@ class IngresoController extends Controller
 
     public function PDFNotaCompra($id)
     {
+        ContextoEmpresaIngreso::autorizarIngreso(Ingreso::findOrFail($id), auth()->user());
+
         try {
 
             // Obtener cabecera
-            $ingreso = Ingreso::join("users", "ingresos.idusuario", "=", "users.id")
+            $ingreso = Ingreso::leftJoin("users", "ingresos.idusuario", "=", "users.id")
                 ->select(
                     "ingresos.id",
                     "ingresos.tipo_comprobante",
@@ -946,6 +986,8 @@ class IngresoController extends Controller
 
     public function obtenerCompleto($id)
     {
+        ContextoEmpresaIngreso::autorizarIngreso(Ingreso::findOrFail($id), auth()->user());
+
         $ingreso = Ingreso::with('proveedor')
             ->where('id', $id)
             ->firstOrFail();
@@ -974,6 +1016,7 @@ class IngresoController extends Controller
     {
         $ingreso = Ingreso::with('detallesIngreso.articulo') // trae detalles y datos del artículo
             ->findOrFail($id); // más simple que where+firstOrFail
+        ContextoEmpresaIngreso::autorizarIngreso($ingreso, auth()->user());
 
         // Preparar datos para frontend
         return [
@@ -1033,6 +1076,7 @@ class IngresoController extends Controller
             $ingreso = Ingreso::where('id', $id)
                 ->lockForUpdate()
                 ->firstOrFail();
+            ContextoEmpresaIngreso::autorizarIngreso($ingreso, auth()->user());
 
             if ((int) $ingreso->estado !== 1) {
                 throw new \Exception(
@@ -1043,6 +1087,14 @@ class IngresoController extends Controller
             // Conservar datos anteriores.
             $idAlmacenAnterior = (int) $ingreso->idalmacen;
             $idAlmacenNuevo = (int) $request->idalmacen;
+            if ($idAlmacenNuevo !== $idAlmacenAnterior) {
+                $destino = ContextoEmpresaIngreso::porAlmacen($idAlmacenNuevo, auth()->user());
+                if (!$ingreso->idsucursal || !$ingreso->nit_empresa ||
+                    (int) $ingreso->idsucursal !== $destino['idsucursal'] ||
+                    (string) $ingreso->nit_empresa !== $destino['nit']) {
+                    abort(422, 'El nuevo almacén debe pertenecer a la sucursal y empresa original de la compra.');
+                }
+            }
             $totalAnterior = $ingreso->total;
 
             // Obtener detalles anteriores.
@@ -1349,6 +1401,11 @@ class IngresoController extends Controller
         } catch (\Throwable $e) {
 
             DB::rollBack();
+            if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+                return response()->json([
+                    'success' => false, 'message' => $e->getMessage(), 'error' => $e->getMessage()
+                ], $e->getStatusCode());
+            }
 
             \Log::error("Error al actualizar ingreso", [
                 'idingreso' => $request->id,

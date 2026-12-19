@@ -23,6 +23,8 @@ class Ingreso extends Model
         'tipo_pago_cuota',
         'estado',
         'idalmacen',
+        'idsucursal',
+        'nit_empresa',
         'idcaja',
         'descuento_global'
     ];
@@ -30,6 +32,8 @@ class Ingreso extends Model
     protected $casts = [
         'idusuario' => 'integer',
         'idalmacen' => 'integer',
+        'idsucursal' => 'integer',
+        'nit_empresa' => 'string',
         'idcaja' => 'integer',
         'estado' => 'integer',
         'tipoCompra' => 'integer',

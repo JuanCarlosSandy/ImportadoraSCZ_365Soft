@@ -501,6 +501,7 @@ Route::group(["middleware" => ["auth"]], function () {
         );
 
         Route::get("/ingreso", "IngresoController@index");
+        Route::get("/ingreso/filtros-empresa", "IngresoController@filtrosEmpresaCompras");
         Route::post("/ingreso/registrar", "IngresoController@store");
         Route::post(
             "/ingreso/registrarIngreso",
