@@ -22,7 +22,9 @@ class AmbienteSiatInstalacion
             'ServicioFacturacionCompraVenta', 'FacturacionOperaciones'], true)) {
             throw new \InvalidArgumentException('Servicio SIAT no reconocido.');
         }
-        $host = self::codigo() === 1 ? 'siatservicios.impuestos.gob.bo' : 'pilotosiatservicios.impuestos.gob.bo';
+        $host = self::codigo() === 1
+    ? 'siatrest.impuestos.gob.bo'
+    : 'pilotosiatservicios.impuestos.gob.bo';
         return 'https://' . $host . '/v2/' . $servicio . '?wsdl';
     }
 }
