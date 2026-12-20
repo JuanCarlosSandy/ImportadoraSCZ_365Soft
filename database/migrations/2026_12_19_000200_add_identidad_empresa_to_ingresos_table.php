@@ -7,14 +7,13 @@ use Illuminate\Support\Facades\DB;
 
 class AddIdentidadEmpresaToIngresosTable extends Migration
 {
-    // Confirmado por el responsable antes de habilitar el nuevo NIT en Compras:
-    // todas las compras existentes pertenecen al NIT original.
-    const NIT_ORIGINAL = '8678007010';
-
     public function up()
     {
-        if (!DB::table('empresas')->where('nit', self::NIT_ORIGINAL)->exists()) {
-            throw new \RuntimeException('No existe el NIT original de las compras. No se modificó la tabla ingresos.');
+        $hayCompras = DB::table('ingresos')->exists();
+        $nitOriginal = null;
+        if ($hayCompras) {
+            $nitOriginal = \App\Services\LegadoMultiempresa::exigirCorte('ingresos');
+            $config = \App\Services\LegadoMultiempresa::configuracion();
         }
 
         Schema::table('ingresos', function (Blueprint $table) {
@@ -24,6 +23,8 @@ class AddIdentidadEmpresaToIngresosTable extends Migration
             $table->string('nit_empresa', 32)->nullable();
             $table->index(['nit_empresa', 'idsucursal', 'idalmacen'], 'ingresos_empresa_sucursal_almacen_idx');
         });
+
+        if (!$hayCompras) return;
 
         // La sucursal histórica se recupera del almacén, NO del vendedor
         // ni de la caja (la caja anterior pudo pertenecer a otra sucursal).
@@ -36,8 +37,8 @@ class AddIdentidadEmpresaToIngresosTable extends Migration
              LEFT JOIN sucursales s ON a.sucursal = s.id
              SET i.idsucursal = COALESCE(i.idsucursal, s.id),
                  i.nit_empresa = ?
-             WHERE i.nit_empresa IS NULL OR i.nit_empresa = ?',
-            [self::NIT_ORIGINAL, '']
+             WHERE i.id <= ? AND (i.nit_empresa IS NULL OR i.nit_empresa = ?)',
+            [$nitOriginal, $config->idingreso_legado_max, '']
         );
     }
 

@@ -237,11 +237,28 @@ class EmpresaController extends Controller
                 if ($adoptarLogo && LogoEmpresa::rutaPublica($empresa) !== LogoEmpresa::ARCHIVO_LEGADO) {
                     abort(409, 'Ya cambió el logo de esta empresa. Recargue antes de continuar.');
                 }
+                $nitNuevo = trim((string) $request->nit);
+                $nitAnterior = trim((string) $empresa->nit);
+                if (!\App\Services\EmpresaInstalacion::nitValido($nitNuevo)) {
+                    abort(422, 'Ingrese un NIT válido.');
+                }
+                if (Empresa::where('nit', $nitNuevo)->where('id', '<>', $empresa->id)->exists()) {
+                    abort(422, 'El NIT ya pertenece a otra empresa.');
+                }
+                if ($nitAnterior !== $nitNuevo) {
+                    if (DB::table('ventas')->where('nit_emisor', $nitAnterior)->exists() ||
+                        DB::table('ingresos')->where('nit_empresa', $nitAnterior)->exists() ||
+                        DB::table('categoria_empresa_siat')->where('idempresa', $empresa->id)->exists() ||
+                        DB::table('siat_codigos_venta')->where('nit', $nitAnterior)->exists() ||
+                        DB::table('siat_intentos_factura')->where('nit', $nitAnterior)->exists()) {
+                        abort(422, 'El NIT de esta empresa ya tiene operaciones o configuración fiscal. Registre una nueva empresa para otro NIT.');
+                    }
+                }
                 $empresa->nombre = $request->nombre;
                 $empresa->direccion = $request->direccion;
                 $empresa->telefono = $request->telefono;
                 $empresa->email = $request->email;
-                $empresa->nit = $request->nit;
+                $empresa->nit = $nitNuevo;
 
                 // Un cambio de logo de un usuario ordinario no debe borrar ni cambiar
                 // la razón social o el token SIAT.

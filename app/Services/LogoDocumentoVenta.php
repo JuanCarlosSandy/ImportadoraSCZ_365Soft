@@ -49,11 +49,11 @@ class LogoDocumentoVenta
             }
         }
 
-        // Confirmado para Broken: las ventas anteriores sin NIT ni contexto
-        // pertenecían al NIT original. Nunca usar la asociación actual de sucursales.
+        // Solo recurrir al NIT original en instalaciones cuyo legado fue confirmado.
         if ($nit === '') {
             if ($idHistorico !== null) return null; // Hay identidad incompleta, no asumir.
-            $nit = CorrelativoFacturaVenta::NIT_ORIGINAL;
+            $nit = EmpresaInstalacion::nitLegado($venta->id);
+            if ($nit === null) return null;
         }
 
         $empresa = self::empresaPorNit($nit);

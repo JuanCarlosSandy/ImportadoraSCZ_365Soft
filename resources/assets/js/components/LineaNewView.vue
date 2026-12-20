@@ -34,7 +34,7 @@
         </div>
         <div class="empresa-fiscal-resumen">
           <span><strong>{{ categoriasPendientes }}</strong> pendientes de configurar</span>
-          <Button v-if="Number(idrol) === 4 && nitEmpresa && nitEmpresa !== nitOriginal"
+          <Button v-if="Number(idrol) === 4 && idEmpresaOriginal && Number(idempresa) !== Number(idEmpresaOriginal)"
             label="Copiar coincidencias SIAT" icon="pi pi-copy" class="p-button-info p-button-sm"
             :disabled="isLoading || !idempresa" @click="copiarCoincidencias" />
         </div>
@@ -247,7 +247,7 @@ export default {
       arrayEmpresa: [],
       idempresa: null,
       nitEmpresa: "",
-      nitOriginal: "8678007010",
+      idEmpresaOriginal: null,
       cargandoCatalogo: false,
       errorCatalogo: "",
       secuenciaCatalogo: 0,
@@ -589,6 +589,7 @@ export default {
         this.idrol = respuesta.idrol;
         this.idempresa = Number(respuesta.idempresa);
         this.nitEmpresa = String(respuesta.nit_empresa || "");
+        this.idEmpresaOriginal = respuesta.idempresa_original ? Number(respuesta.idempresa_original) : null;
       } catch (error) {
         if (secuencia !== this.secuenciaListado) return;
         this.arrayCategoria = [];
@@ -639,7 +640,7 @@ export default {
       }
     },
     async copiarCoincidencias() {
-      if (Number(this.idrol) !== 4 || !this.idempresa || this.nitEmpresa === this.nitOriginal) return;
+      if (Number(this.idrol) !== 4 || !this.idempresa || !this.idEmpresaOriginal || Number(this.idempresa) === Number(this.idEmpresaOriginal)) return;
       const empresa = this.idempresa;
       const resultado = await Swal.fire({
         title: "¿Copiar homologaciones compatibles?",

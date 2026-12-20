@@ -16,7 +16,10 @@ use Illuminate\Support\Facades\DB;
  */
 class CategoriaSiatCatalogo
 {
-    const NIT_ORIGINAL = '8678007010';
+    public static function esOriginal($empresa)
+    {
+        return EmpresaInstalacion::esOriginal($empresa);
+    }
 
     public static function empresaUsuario()
     {
@@ -275,7 +278,7 @@ class CategoriaSiatCatalogo
             ->whereIn('articulos.id', $ids)
             ->select('articulos.id', 'articulos.nombre', 'categorias.nombre as nombre_categoria');
 
-        if ((string) $empresa->nit === self::NIT_ORIGINAL) {
+        if (self::esOriginal($empresa)) {
             $query->addSelect(
                 DB::raw('COALESCE(ces.actividadEconomica, categorias.actividadEconomica) as actividadEconomica'),
                 DB::raw('COALESCE(ces.codigoProductoSin, categorias.codigoProductoSin) as codigoProductoSin')

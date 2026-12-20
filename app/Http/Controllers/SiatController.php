@@ -59,7 +59,7 @@ class SiatController extends Controller
 
     public function verificarComunicacion($token)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionCodigos?wsdl";
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionCodigos');
 
         $options = array(
             'http' => array(
@@ -92,9 +92,9 @@ class SiatController extends Controller
 
     public function cuis($puntoVenta, $codSucursal, $nit, $token)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionCodigos?wsdl";
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionCodigos');
 
-        $codigoAmbiente = 1;
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoModalidad = 2;
         $codigoPuntoVenta = $puntoVenta;
 
@@ -147,9 +147,9 @@ class SiatController extends Controller
 
     public function cufd($puntoVenta, $codSucursal, $nit, $token)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionCodigos?wsdl";
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionCodigos');
 
-        $codigoAmbiente = 1;
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoModalidad = 2;
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
@@ -203,16 +203,22 @@ class SiatController extends Controller
         $puntoVenta,
         $codSucursal,
         $nit,
-        $token
+        $token,
+        $cuisContexto = null
     ) {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionSincronizacion?wsdl";
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionSincronizacion');
 
-        $codigoAmbiente = 1;
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
 
-        $cuis = $_SESSION['scuis'];
+        if ($cuisContexto === null) {
+            $respuestaCuis = $this->cuis($puntoVenta, $codSucursal, $nit, $token);
+            $cuisContexto = $respuestaCuis->RespuestaCuis->codigo ?? null;
+        }
+        if (!$cuisContexto) throw new \RuntimeException('No se obtuvo CUIS para el catálogo seleccionado.');
+        $cuis = $cuisContexto;
 
         $params = array(
             'SolicitudSincronizacion' => array(
@@ -261,9 +267,9 @@ class SiatController extends Controller
         $nit,
         $token
     ) {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionSincronizacion?wsdl";
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionSincronizacion');
 
-        $codigoAmbiente = 1;
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
@@ -315,16 +321,22 @@ class SiatController extends Controller
         $puntoVenta,
         $codSucursal,
         $nit,
-        $token
+        $token,
+        $cuisContexto = null
     ) {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionSincronizacion?wsdl";
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionSincronizacion');
 
-        $codigoAmbiente = 1;
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
 
-        $cuis = $_SESSION['scuis'];
+        if ($cuisContexto === null) {
+            $respuestaCuis = $this->cuis($puntoVenta, $codSucursal, $nit, $token);
+            $cuisContexto = $respuestaCuis->RespuestaCuis->codigo ?? null;
+        }
+        if (!$cuisContexto) throw new \RuntimeException('No se obtuvo CUIS para el catálogo seleccionado.');
+        $cuis = $cuisContexto;
 
         $params = array(
             'SolicitudSincronizacion' => array(
@@ -375,9 +387,9 @@ class SiatController extends Controller
         $nit,
         $token
     ) {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionSincronizacion?wsdl";
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionSincronizacion');
 
-        $codigoAmbiente = 1;
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
@@ -431,9 +443,9 @@ class SiatController extends Controller
         $nit,
         $token
     ) {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionSincronizacion?wsdl";
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionSincronizacion');
 
-        $codigoAmbiente = 1;
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
@@ -487,9 +499,9 @@ class SiatController extends Controller
         $nit,
         $token
     ) {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionSincronizacion?wsdl";
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionSincronizacion');
 
-        $codigoAmbiente = 1;
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
@@ -543,9 +555,9 @@ class SiatController extends Controller
         $nit,
         $token
     ) {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionCodigos?wsdl";
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionCodigos');
 
-        $codigoAmbiente = 1;
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoModalidad = 2;
         $codigoSistema = "77535546B712DD409D7A387";
 
@@ -599,8 +611,8 @@ class SiatController extends Controller
 
     public function recepcionFactura($archivo, $fechaEnvio, $hashArchivo, $puntoVenta, $codSucursal, $codnit, $token)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/ServicioFacturacionCompraVenta?wsdl";
-        $codigoAmbiente = 1;
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('ServicioFacturacionCompraVenta');
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoDocumentoSector = 1;
         $codigoEmision = 1;
         $codigoModalidad = 2;
@@ -654,18 +666,20 @@ class SiatController extends Controller
         return $result;
     }
 
-    public function anulacionFactura($cuf, $motivoSeleccionado, $puntoVenta, $codSucursal, $codnit, $token)
+    public function anulacionFactura($cuf, $motivoSeleccionado, $puntoVenta, $codSucursal, $codnit, $token, $cuisFiscal = null, $cufdFiscal = null)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/ServicioFacturacionCompraVenta?wsdl";
-        $codigoAmbiente = 1;
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('ServicioFacturacionCompraVenta');
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoDocumentoSector = 1;
         $codigoEmision = 1;
         $codigoModalidad = 2;
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
-        $cufd = $_SESSION['scufd'];
-        $cuis = $_SESSION['scuis'];
+        $cufd = $cufdFiscal ?? ($_SESSION['scufd'] ?? null);
+        $cuis = $cuisFiscal ?? ($_SESSION['scuis'] ?? null);
+        if (!$codnit) return null;
+        if (!$cufd || !$cuis || !$token) return null;
         $nit = $codnit;
         $tipoFacturaDocumento = 1;
         $codigoMotivo = $motivoSeleccionado;
@@ -703,19 +717,21 @@ class SiatController extends Controller
             $client = new \SoapClient($wsdl, [
                 'stream_context' => $context,
                 'cache_wsdl' => WSDL_CACHE_NONE,
+                'connection_timeout' => 5,
                 'compression' => SOAP_COMPRESSION_ACCEPT | SOAP_COMPRESSION_GZIP | SOAP_COMPRESSION_DEFLATE
             ]);
             $result = $client->anulacionFactura($params);
-        } catch (SoapFault $fault) {
-            $result = "TOKEN NO VÁLIDO";
+        } catch (\Throwable $fault) {
+            // El servicio pudo recibir la solicitud aunque no se haya recibido respuesta.
+            $result = null;
         }
         return $result;
     }
 
     public function recepcionPaqueteFactura($archivo, $fechaEnvio, $hashArchivo, $numeroFacturas, $puntoVenta, $codSucursal, $codnit, $token)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/ServicioFacturacionCompraVenta?wsdl";
-        $codigoAmbiente = 1;
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('ServicioFacturacionCompraVenta');
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoDocumentoSector = 1;
         $codigoEmision = 2;
         $codigoModalidad = 2;
@@ -785,8 +801,8 @@ class SiatController extends Controller
 
     public function registroEventoSignificativo($descripcion, $cufdEvento, $codigoMotivoEvento, $inicioEvento, $finEvento, $puntoVenta, $codSucursal, $codnit, $token)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionOperaciones?wsdl";
-        $codigoAmbiente = 1;
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionOperaciones');
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoMotivoEvento = $codigoMotivoEvento;
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
@@ -848,8 +864,8 @@ class SiatController extends Controller
         $codSucursal,
         $tokenDelegado
     ) {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionOperaciones?wsdl";
-        $codigoAmbiente = 1;
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionOperaciones');
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoModalidad = 2;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
@@ -899,8 +915,8 @@ class SiatController extends Controller
 
     public function cierrePuntoVenta($codigoPuntoVenta, $codnit, $codSucursal, $tokenDelegado)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionOperaciones?wsdl";
-        $codigoAmbiente = 1;
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionOperaciones');
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoPuntoVenta = $codigoPuntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
@@ -942,13 +958,45 @@ class SiatController extends Controller
         return $result;
     }
 
-    public function consultaPuntoVenta($codnit, $tokenDelegado)
+    private function contextoFiscalAutenticado($puntoVenta = null, $codSucursal = null)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionOperaciones?wsdl";
-        $codigoAmbiente = 1;
+        $usuario = auth()->user();
+        if (!$usuario) abort(401, 'Usuario no autenticado.');
+        $sucursal = \App\Sucursales::where('id', $usuario->idsucursal)->where('condicion', 1)->first();
+        $empresa = $sucursal ? \App\Empresa::find($sucursal->idempresa) : null;
+        $punto = $sucursal ? \App\PuntoVenta::where('id', $usuario->idpuntoventa)
+            ->where('idsucursal', $sucursal->id)->where('estado', 1)->first() : null;
+        if (!$empresa || !$punto || !\App\Services\EmpresaInstalacion::nitValido($empresa->nit) ||
+            !$empresa->token_siat || $punto->codigoPuntoVenta === null || $punto->codigoPuntoVenta === '' ||
+            $sucursal->codigoSucursal === null || $sucursal->codigoSucursal === '' ||
+            ($puntoVenta !== null && (string) $puntoVenta !== (string) $punto->codigoPuntoVenta) ||
+            ($codSucursal !== null && (string) $codSucursal !== (string) $sucursal->codigoSucursal)) {
+            abort(422, 'No hay un contexto fiscal válido para el usuario, sucursal y punto de venta.');
+        }
+        return [$usuario, $sucursal, $empresa, $punto];
+    }
+
+    public function consultaPuntoVenta($codnit, $tokenDelegado, $codSucursal = null, $puntoVenta = null, $cuisFiscal = null)
+    {
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionOperaciones');
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoSistema = "77535546B712DD409D7A387";
-        $codigoSucursal = 0;
-        $cuis = $_SESSION['scuis'];
+        if ($codSucursal === null || $puntoVenta === null) {
+            list($usuario, $sucursal, $empresa, $punto) = $this->contextoFiscalAutenticado($puntoVenta, $codSucursal);
+            if ((string) $empresa->nit !== (string) $codnit ||
+                !hash_equals((string) $empresa->token_siat, (string) $tokenDelegado)) {
+                abort(422, 'La identidad fiscal no corresponde al contexto actual.');
+            }
+            $codSucursal = $sucursal->codigoSucursal;
+            $puntoVenta = $punto->codigoPuntoVenta;
+        }
+        $codigoSucursal = $codSucursal;
+        if (!$cuisFiscal) {
+            $respuestaCuis = $this->cuis($puntoVenta, $codSucursal, $codnit, $tokenDelegado);
+            $cuisFiscal = $respuestaCuis->RespuestaCuis->codigo ?? null;
+        }
+        if (!$cuisFiscal) abort(502, 'No se pudo obtener CUIS para consultar puntos de venta.');
+        $cuis = $cuisFiscal;
         $nit = $codnit;
 
         $params = array(
@@ -983,13 +1031,17 @@ class SiatController extends Controller
 
     public function sincronizarListaLeyendasFactura($puntoVenta, $codSucursal)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/FacturacionSincronizacion?wsdl";
-        $codigoAmbiente = 1;
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('FacturacionSincronizacion');
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
-        $cuis = $_SESSION['scuis'];
-        $nit = "8033811015";
+        list($usuario, $sucursal, $empresa, $punto) = $this->contextoFiscalAutenticado($puntoVenta, $codSucursal);
+        $nit = (string) $empresa->nit;
+        $token = $empresa->token_siat;
+        $respuestaCuis = $this->cuis($puntoVenta, $codSucursal, $nit, $token);
+        $cuis = $respuestaCuis->RespuestaCuis->codigo ?? null;
+        if (!$cuis) abort(502, 'No se pudo obtener CUIS para sincronizar leyendas.');
 
         $params = array(
             'SolicitudSincronizacion' => array(
@@ -1004,7 +1056,7 @@ class SiatController extends Controller
 
         $options = array(
             'http' => array(
-                'header' => "apikey: TokenApi eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJzdWIiOiJtYXJpcTA3QGdtYWlsLmNvbSIsImNvZGlnb1Npc3RlbWEiOiI3NzUzNTU0NkI3MTJERDQwOUQ3QTM4NyIsIm5pdCI6Ikg0c0lBQUFBQUFBQUFMTXdNRGEyTURRME1EUUZBQW9zTEt3S0FBQUEiLCJpZCI6NTM3Mzg2NCwiZXhwIjoxNzg1NTE2MDI1LCJpYXQiOjE3NjA3MzM1OTUsIm5pdERlbGVnYWRvIjo1MTUzNjEwMDEyLCJzdWJzaXN0ZW1hIjoiU0ZFIn0.pcKnW8qSN7WvHlvLrsnEd5tnpVRJNpZE4W3TNEr1A4QVkqlwkZRKegrz43Dd7Q4emn-KuEpUESwK4kZaf9drrg",
+                'header' => "apikey: TokenApi " . $token,
                 'timeout' => 5
             )
         );
@@ -1023,19 +1075,20 @@ class SiatController extends Controller
         return $result;
     }
 
-    public function verificacionEstadoFactura($cuf, $puntoVenta, $codSucursal)
+    public function verificacionEstadoFactura($cuf, $puntoVenta, $codSucursal, $codnit = null, $token = null, $cuisFiscal = null, $cufdFiscal = null)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/ServicioFacturacionCompraVenta?wsdl";
-        $codigoAmbiente = 1;
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('ServicioFacturacionCompraVenta');
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoDocumentoSector = 1;
         $codigoEmision = 1;
         $codigoModalidad = 2;
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
-        $cufd = $_SESSION['scufd'];
-        $cuis = $_SESSION['scuis'];
-        $nit = "8033811015";
+        $cufd = $cufdFiscal ?? ($_SESSION['scufd'] ?? null);
+        $cuis = $cuisFiscal ?? ($_SESSION['scuis'] ?? null);
+        $nit = $codnit;
+        if (!$nit || !$token || !$cuis || !$cufd) return null;
         $tipoFacturaDocumento = 1;
         $cuf = $cuf;
 
@@ -1058,7 +1111,7 @@ class SiatController extends Controller
 
         $options = array(
             'http' => array(
-                'header' => "apikey: TokenApi eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJzdWIiOiJtYXJpcTA3QGdtYWlsLmNvbSIsImNvZGlnb1Npc3RlbWEiOiI3NzUzNTU0NkI3MTJERDQwOUQ3QTM4NyIsIm5pdCI6Ikg0c0lBQUFBQUFBQUFMTXdNRGEyTURRME1EUUZBQW9zTEt3S0FBQUEiLCJpZCI6NTM3Mzg2NCwiZXhwIjoxNzg1NTE2MDI1LCJpYXQiOjE3NjA3MzM1OTUsIm5pdERlbGVnYWRvIjo1MTUzNjEwMDEyLCJzdWJzaXN0ZW1hIjoiU0ZFIn0.pcKnW8qSN7WvHlvLrsnEd5tnpVRJNpZE4W3TNEr1A4QVkqlwkZRKegrz43Dd7Q4emn-KuEpUESwK4kZaf9drrg",
+                'header' => "apikey: TokenApi " . $token,
                 'timeout' => 5
             )
         );
@@ -1070,28 +1123,36 @@ class SiatController extends Controller
             $client = new \SoapClient($wsdl, [
                 'stream_context' => $context,
                 'cache_wsdl' => WSDL_CACHE_NONE,
+                'connection_timeout' => 5,
                 'compression' => SOAP_COMPRESSION_ACCEPT | SOAP_COMPRESSION_GZIP | SOAP_COMPRESSION_DEFLATE
             ]);
             $result = $client->verificacionEstadoFactura($params);
-        } catch (SoapFault $fault) {
-            $result = "TOKEN NO VÁLIDO";
+        } catch (\Throwable $fault) {
+            $result = null;
         }
         return $result;
     }
 
     public function validacionRecepcionPaqueteFactura($puntoVenta, $codSucursal)
     {
-        $wsdl = "https://siatrest.impuestos.gob.bo/v2/ServicioFacturacionCompraVenta?wsdl";
-        $codigoAmbiente = 1;
+        $wsdl = \App\Services\AmbienteSiatInstalacion::wsdl('ServicioFacturacionCompraVenta');
+        $codigoAmbiente = \App\Services\AmbienteSiatInstalacion::codigo();
         $codigoDocumentoSector = 1;
         $codigoEmision = 2;
         $codigoModalidad = 2;
         $codigoPuntoVenta = $puntoVenta;
         $codigoSistema = "77535546B712DD409D7A387";
         $codigoSucursal = $codSucursal;
+        list($usuario, $sucursal, $empresa, $punto) = $this->contextoFiscalAutenticado($puntoVenta, $codSucursal);
+        $firma = \App\Services\ContextoVentaTemporal::firma($usuario, $sucursal, $empresa, $punto);
+        if (($_SESSION['venta_siat_contexto'] ?? null) !== $firma ||
+            empty($_SESSION['scufd']) || empty($_SESSION['scuis']) || empty($_SESSION['scodigorecepcion'])) {
+            abort(409, 'No se puede validar el paquete sin su contexto fiscal y código de recepción.');
+        }
         $cufd = $_SESSION['scufd'];
         $cuis = $_SESSION['scuis'];
-        $nit = "8033811015";
+        $nit = (string) $empresa->nit;
+        $token = $empresa->token_siat;
         $tipoFacturaDocumento = 1;
         $codigoRecepcion = $_SESSION['scodigorecepcion'];
 
@@ -1115,7 +1176,7 @@ class SiatController extends Controller
 
         $options = array(
             'http' => array(
-                'header' => "apikey: TokenApi eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJzdWIiOiJtYXJpcTA3QGdtYWlsLmNvbSIsImNvZGlnb1Npc3RlbWEiOiI3NzUzNTU0NkI3MTJERDQwOUQ3QTM4NyIsIm5pdCI6Ikg0c0lBQUFBQUFBQUFMTXdNRGEyTURRME1EUUZBQW9zTEt3S0FBQUEiLCJpZCI6NTM3Mzg2NCwiZXhwIjoxNzg1NTE2MDI1LCJpYXQiOjE3NjA3MzM1OTUsIm5pdERlbGVnYWRvIjo1MTUzNjEwMDEyLCJzdWJzaXN0ZW1hIjoiU0ZFIn0.pcKnW8qSN7WvHlvLrsnEd5tnpVRJNpZE4W3TNEr1A4QVkqlwkZRKegrz43Dd7Q4emn-KuEpUESwK4kZaf9drrg",
+                'header' => "apikey: TokenApi " . $token,
                 'timeout' => 5
             )
         );

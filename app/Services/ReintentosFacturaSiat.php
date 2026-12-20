@@ -46,11 +46,9 @@ class ReintentosFacturaSiat
 
     private static function soap($servicio, $metodo, $parametros, $empresa)
     {
-        $host = CodigosSiatVenta::AMBIENTE === 1
-            ? 'https://siatservicios.impuestos.gob.bo'
-            : 'https://pilotosiatservicios.impuestos.gob.bo';
+        $wsdl = AmbienteSiatInstalacion::wsdl($servicio);
         try {
-            $cliente = new \SoapClient($host . '/v2/' . $servicio . '?wsdl', [
+            $cliente = new \SoapClient($wsdl, [
                 'stream_context' => stream_context_create([
                     'http' => [
                         'header' => 'apikey: TokenApi ' . $empresa->token_siat,
@@ -71,7 +69,7 @@ class ReintentosFacturaSiat
     private static function identidad($empresa, $sucursal, $punto)
     {
         return [
-            'codigoAmbiente' => CodigosSiatVenta::AMBIENTE,
+            'codigoAmbiente' => CodigosSiatVenta::ambiente(),
             'codigoSistema' => CodigosSiatVenta::SISTEMA,
             'nit' => $empresa->nit,
             'codigoSucursal' => $sucursal->codigoSucursal,
@@ -95,12 +93,7 @@ class ReintentosFacturaSiat
         $r = $res->RespuestaServicioFacturacion ?? null;
         if (!$r) return 'INCIERTA';
         $codigo = (int) ($r->codigoEstado ?? 0);
-        if (
-            in_array($codigo, [690, 908], true) &&
-            ($r->transaccion ?? false) === true
-        ) {
-            return 'VALIDADA';
-        }
+        if ($codigo === 908 && !empty($r->transaccion)) return 'VALIDADA';
         // 924: la factura no existe. Exigir resultado explícito, no inferir de una excepción.
         $codigos = self::codigosMensajes($r);
         if (($codigo === 924 || in_array(924, $codigos, true)) &&

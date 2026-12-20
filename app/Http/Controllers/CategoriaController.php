@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\DB;
 use App\CategoriaEmpresaSiat;
 use App\Empresa;
 use App\Services\CategoriaSiatCatalogo;
+use App\Services\EmpresaInstalacion;
 use App\Categoria;
 use App\Exports\LineaExport;
 use Maatwebsite\Excel\Facades\Excel;
@@ -50,7 +51,7 @@ class CategoriaController extends Controller
             $configuracion
         );
 
-        if ((string) $empresa->nit === CategoriaSiatCatalogo::NIT_ORIGINAL) {
+        if (CategoriaSiatCatalogo::esOriginal($empresa)) {
             $categoria->actividadEconomica = $configuracion['actividadEconomica'];
             $categoria->codigoProductoSin = $configuracion['codigoProductoSin'];
             $categoria->save();
@@ -79,7 +80,7 @@ class CategoriaController extends Controller
         $configuracion = $this->configuracionSolicitada($request, $empresa);
 
         return DB::transaction(function () use ($request, $tipo, $empresa, $configuracion, $nombre) {
-            Empresa::where('nit', CategoriaSiatCatalogo::NIT_ORIGINAL)->lockForUpdate()->firstOrFail();
+            Empresa::where('id', EmpresaInstalacion::idOriginal())->lockForUpdate()->firstOrFail();
             Empresa::where('id', $empresa->id)->lockForUpdate()->firstOrFail();
 
             // Serializar registros y evitar duplicados cuando se registre simultáneamente
@@ -115,7 +116,7 @@ class CategoriaController extends Controller
 
         // No usar jamás códigos fiscales de otra empresa. Los códigos anteriores
         // solo se usan como compatibilidad si la empresa ES la anterior y no hay fila.
-        if ((string) $empresa->nit === CategoriaSiatCatalogo::NIT_ORIGINAL) {
+        if (CategoriaSiatCatalogo::esOriginal($empresa)) {
             $categorias->addSelect(
                 DB::raw('COALESCE(ces.actividadEconomica, categorias.actividadEconomica) as siat_actividad'),
                 DB::raw('COALESCE(ces.codigoProductoSin, categorias.codigoProductoSin) as siat_producto')
@@ -137,7 +138,7 @@ class CategoriaController extends Controller
             $categorias->where(function ($q) use ($buscar, $empresa) {
                 $q->where('categorias.nombre', 'like', '%' . $buscar . '%')
                     ->orWhere('categorias.descripcion', 'like', '%' . $buscar . '%');
-                if ((string) $empresa->nit === CategoriaSiatCatalogo::NIT_ORIGINAL) {
+                if (CategoriaSiatCatalogo::esOriginal($empresa)) {
                     $q->orWhereRaw('COALESCE(ces.codigoProductoSin, categorias.codigoProductoSin) LIKE ?', ['%' . $buscar . '%']);
                 } else {
                     $q->orWhere('ces.codigoProductoSin', 'like', '%' . $buscar . '%');
@@ -158,6 +159,7 @@ class CategoriaController extends Controller
             'idrol' => auth()->user()->idrol,
             'idempresa' => $empresa->id,
             'nit_empresa' => (string) $empresa->nit,
+            'idempresa_original' => EmpresaInstalacion::idOriginal(),
             'empresas' => CategoriaSiatCatalogo::listaEmpresas(),
         ];
     }
@@ -170,7 +172,7 @@ class CategoriaController extends Controller
         }
 
         $destino = CategoriaSiatCatalogo::empresaSolicitada($request);
-        $origen = Empresa::where('nit', CategoriaSiatCatalogo::NIT_ORIGINAL)->firstOrFail();
+        $origen = Empresa::where('id', EmpresaInstalacion::idOriginal())->firstOrFail();
 
         if ((int) $destino->id === (int) $origen->id) {
             abort(422, 'Seleccione una empresa diferente de la empresa original.');
@@ -250,7 +252,7 @@ class CategoriaController extends Controller
 
         if ($buscar !== '') {
             if (in_array($criterio, ['codigoProductoSin', 'actividadEconomica'], true)) {
-                if ((string) $empresa->nit === CategoriaSiatCatalogo::NIT_ORIGINAL) {
+                if (CategoriaSiatCatalogo::esOriginal($empresa)) {
                     $query->whereRaw('COALESCE(ces.' . $criterio . ', categorias.' . $criterio . ') LIKE ?', ['%' . $buscar . '%']);
                 } else {
                     $query->where('ces.' . $criterio, 'like', '%' . $buscar . '%');
@@ -362,7 +364,7 @@ class CategoriaController extends Controller
     {
         CategoriaSiatCatalogo::autorizarConfiguracion();
         $empresa = CategoriaSiatCatalogo::empresaSolicitada($request);
-        if ((string) $empresa->nit !== CategoriaSiatCatalogo::NIT_ORIGINAL) {
+        if (!CategoriaSiatCatalogo::esOriginal($empresa)) {
             abort(422, 'La importación antigua de categorías no permite cambiar configuraciones de otro NIT.');
         }
         // El importador antiguo no fue compartido. Se bloquea temporalmente para

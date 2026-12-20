@@ -10,7 +10,7 @@
     <meta name="keyword" content="Sistema ventas Laravel Vue Js, Sistema compras Laravel Vue Js">
     <link rel="shortcut icon" data-logo-principal="favicon" href="{{ \App\Services\LogoPrincipalSistema::url() }}">
     <meta name="userId" content="{{ Auth::check() ? Auth::user()->id : ''}}">
-    <title>Broken 365</title>
+    <title>{{ \App\Services\LogoPrincipalSistema::nombre() }} 365</title>
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/2.7.2/Chart.min.js"></script>
 

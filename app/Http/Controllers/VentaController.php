@@ -114,6 +114,9 @@ class VentaController extends Controller
         }
         $empresa = Empresa::find($sucursal->idempresa);
         if (!$empresa) abort(422, 'La sucursal no tiene una empresa válida.');
+        if (!\App\Services\EmpresaInstalacion::nitValido($empresa->nit)) {
+            abort(422, 'Configure el NIT de la empresa antes de registrar ventas.');
+        }
 
         $punto = PuntoVenta::where('id', $usuario->idpuntoventa)
             ->where('idsucursal', $sucursal->id)->where('estado', 1)->first();
@@ -3760,7 +3763,7 @@ class VentaController extends Controller
             (int) $xml->cabecera->numeroFactura !== (int) $factura->numeroFactura) {
             abort(409, 'No se pudo identificar el documento fiscal original.');
         }
-        $host = CodigosSiatVenta::AMBIENTE === 1 ? 'https://siat.impuestos.gob.bo' : 'https://pilotosiat.impuestos.gob.bo';
+        $host = CodigosSiatVenta::ambiente() === 1 ? 'https://siat.impuestos.gob.bo' : 'https://pilotosiat.impuestos.gob.bo';
         return response()->json(['url' => $host . '/consulta/QR?' . http_build_query([
             'nit' => $nit, 'cuf' => $factura->cuf, 'numero' => $factura->numeroFactura, 't' => 2,
         ])]);
@@ -5060,7 +5063,8 @@ class VentaController extends Controller
             ];
         }
         // Legacy receipts without a snapshot belong to the original deployment, not the current branch association.
-        return Empresa::where('nit', $venta->nit_emisor ?: \App\Services\CorrelativoFacturaVenta::NIT_ORIGINAL)->first();
+        $nit = $venta->nit_emisor ?: \App\Services\EmpresaInstalacion::nitLegado($venta->id);
+        return $nit ? Empresa::where('nit', $nit)->first() : null;
     }
 
     public function imprimirResivoRollo($id)
@@ -6473,28 +6477,28 @@ class VentaController extends Controller
 
     public function consultaPuntoVenta(Request $request)
     {
-        $user = Auth::user();
-        $sucursal = $user->sucursal;
-        $codSucursal = $sucursal->codigoSucursal;
-        $nombreSucursal = $sucursal->nombre;
-        $nit = "8678007010";
+        $usuario = Auth::user();
+        list($sucursal, $empresa, $punto) = $this->contextoOperativo($usuario, true);
+        $firma = $this->firmaContextoVenta($usuario, $sucursal, $empresa, $punto);
 
-        require_once "SiatController.php";
-        $siat = new SiatController();
-        $res = $siat->consultaPuntoVenta();
-        //dd($res);
-        if ($res->RespuestaConsultaPuntoVenta->transaccion === true) {
-            $mensaje = $res;
-        } else {
-            $mensaje = $res->RespuestaCierrePuntoVenta->mensajesList->descripcion;
+        $res = CodigosSiatVenta::conBloqueo($empresa, $sucursal, $punto, function () use ($empresa, $sucursal, $punto, $firma) {
+            $datos = CodigosSiatVenta::cuisBloqueado($empresa, $sucursal, $punto, $firma);
+            $siat = new SiatController();
+            return $siat->consultaPuntoVenta($empresa->nit, $empresa->token_siat,
+                $sucursal->codigoSucursal, $punto->codigoPuntoVenta, $datos['cuis']);
+        });
+
+        $respuesta = $res->RespuestaConsultaPuntoVenta ?? null;
+        if (!$respuesta || empty($respuesta->transaccion)) {
+            abort(502, 'No se pudo consultar los puntos de venta del NIT seleccionado.');
         }
 
         return response()->json([
-            'mensaje' => $mensaje,
-            'codSucursal' => $codSucursal,
-            'nombreSucursal' => $nombreSucursal,
-            'nit2' => $nit
-        ], 200);
+            'mensaje' => $res,
+            'codSucursal' => $sucursal->codigoSucursal,
+            'nombreSucursal' => $sucursal->nombre,
+            'nit2' => (string) $empresa->nit
+        ]);
     }
 
     public function sincronizarListaProductosServicios(\Illuminate\Http\Request $request)

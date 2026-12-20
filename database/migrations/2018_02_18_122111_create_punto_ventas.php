@@ -29,7 +29,7 @@ class CreatePuntoVentas extends Migration
         });
 
         DB::table('punto_ventas')->insert(array('idtipopuntoventa' => '1', 'idsucursal' => '1', 
-        'codigoPuntoVenta' => '0', 'nombre' => 'Punto_A', 'descripcion' => 'prueba', 'nit' => '00458', 'estado' => '1'));
+        'codigoPuntoVenta' => '0', 'nombre' => 'Punto de venta principal', 'descripcion' => 'Configurar datos SIAT', 'nit' => '00000', 'estado' => '1'));
 
     }
 

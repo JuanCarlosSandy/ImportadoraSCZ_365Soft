@@ -69,8 +69,7 @@
       <!-- Footer -->
      <div class="login-footer">
       <p>
-        BROKEN - Importadora de Productos<br>
-        Más de 20 años al servicio de nuestros Clientes.
+        {{ \App\Services\LogoPrincipalSistema::nombre() }}
       </p>
     </div>
     </div>
@@ -87,7 +86,7 @@
     <div class="right-content">
       <div class="brand-text">
         <h2>Sistema de Gestión de Empresa</h2>
-        <p>BROKEN IMPORTACIONES</p>
+        <p>{{ \App\Services\LogoPrincipalSistema::nombre() }}</p>
       </div>
     </div>
   </div>

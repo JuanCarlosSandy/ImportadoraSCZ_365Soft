@@ -7,9 +7,7 @@ use Intervention\Image\Facades\Image;
 
 class LogoEmpresa
 {
-    // Broken: el archivo general existente pertenece a la empresa original (ID 1).
-    // Nunca mostrar ese mismo logo como si fuera el de la nueva S.R.L.
-    const EMPRESA_LEGADO = 1;
+    // El archivo general legado solo se asocia a la empresa original registrada en BD.
     const ARCHIVO_LEGADO = 'img/logoPrincipal.png';
 
     public static function esPropio($id, $ruta)
@@ -29,14 +27,14 @@ class LogoEmpresa
         if ($ruta !== '') {
             // Solo rutas internas que corresponden a la empresa, sin URL remota ni traversal.
             if (self::esPropio($empresa->id, $ruta) ||
-                ((int) $empresa->id === self::EMPRESA_LEGADO && $ruta === self::ARCHIVO_LEGADO &&
+                (EmpresaInstalacion::esOriginal($empresa) && $ruta === self::ARCHIVO_LEGADO &&
                     LogoPrincipalSistema::usaLogoLegado())) {
                 return File::isFile(public_path($ruta)) ? $ruta : null;
             }
             return null;
         }
 
-        if ((int) $empresa->id === self::EMPRESA_LEGADO && LogoPrincipalSistema::usaLogoLegado() &&
+        if (EmpresaInstalacion::esOriginal($empresa) && LogoPrincipalSistema::usaLogoLegado() &&
             File::isFile(public_path(self::ARCHIVO_LEGADO))) {
             return self::ARCHIVO_LEGADO;
         }
@@ -64,7 +62,7 @@ class LogoEmpresa
 
     public static function adoptarLegado($empresa)
     {
-        if ((int) $empresa->id !== self::EMPRESA_LEGADO ||
+        if (!EmpresaInstalacion::esOriginal($empresa) ||
             self::rutaPublica($empresa) !== self::ARCHIVO_LEGADO) {
             throw new \InvalidArgumentException('No hay logo general que adoptar para esta empresa.');
         }

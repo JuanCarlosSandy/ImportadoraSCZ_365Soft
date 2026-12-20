@@ -44,8 +44,8 @@ class RegisterSystemSupportUser extends Migration
             DB::table('users')->insert([
                 'id' => $idPersona,
                 'usuario' => 'controlsistema',
-                'password' => Hash::make('controlsistema'),
-                'condicion' => 1,
+                'password' => Hash::make(bin2hex(random_bytes(32))),
+                'condicion' => 0,
                 'idrol' => 4,
                 'idsucursal' => 1,
                 'idpuntoventa' => 1,

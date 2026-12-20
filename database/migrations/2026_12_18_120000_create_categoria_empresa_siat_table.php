@@ -9,16 +9,17 @@ class CreateCategoriaEmpresaSiatTable extends Migration
 {
     public function up()
     {
-        // Identificar la empresa original por NIT, no por un ID fijo.
-        $empresasOriginales = DB::table('empresas')
-            ->where('nit', '8678007010')
-            ->pluck('id');
-
-        if (count($empresasOriginales) !== 1) {
-            throw new \RuntimeException('No se encontró una empresa original única con NIT 8678007010.');
+        // Una instalación nueva no tiene categorías ni homologaciones históricas.
+        // Crear la estructura aunque el NIT definitivo aún no se haya configurado.
+        $hayCategorias = DB::table('categorias')->exists();
+        $idempresa = null;
+        if ($hayCategorias) {
+            $idempresa = DB::table('configuracion_trabajos')->value('idempresa_original');
+            if (!$idempresa || !DB::table('empresas')->where('id', $idempresa)->exists()) {
+                throw new \RuntimeException('Identifique la empresa original antes de migrar categorías existentes.');
+            }
         }
 
-        $idempresa = $empresasOriginales[0];
         $tipoCategoria = $this->tipoId('categorias');
         $tipoEmpresa = $this->tipoId('empresas');
 
@@ -42,6 +43,8 @@ class CreateCategoriaEmpresaSiatTable extends Migration
             $table->foreign('idempresa', 'categoria_empresa_siat_empresa_fk')
                 ->references('id')->on('empresas')->onDelete('restrict');
         });
+
+        if (!$hayCategorias) return;
 
         try {
             // Conservar la configuración de la empresa antigua.

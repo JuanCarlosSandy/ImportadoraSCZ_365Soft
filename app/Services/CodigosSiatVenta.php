@@ -10,18 +10,18 @@ use Illuminate\Support\Facades\Log;
 /**
  * Registro compartido de códigos del SIAT para ventas en línea.
  * No utiliza el usuario ni la sesión como clave fiscal.
- * Las constantes corresponden al ambiente piloto y modalidad del SiatController entregado.
+ * El ambiente se obtiene de la configuración persistente de la instalación.
  */
 class CodigosSiatVenta
 {
-    const AMBIENTE = 2;
+    public static function ambiente() { return AmbienteSiatInstalacion::codigo(); }
     const MODALIDAD = 2;
     const SISTEMA = '77535546B712DD409D7A387';
 
     private static function clave($empresa, $sucursal, $punto)
     {
         return hash('sha256', implode('|', [
-            self::AMBIENTE, self::MODALIDAD, self::SISTEMA,
+            self::ambiente(), self::MODALIDAD, self::SISTEMA,
             (string) $empresa->nit, (int) $sucursal->codigoSucursal, (int) $punto->codigoPuntoVenta
         ]));
     }

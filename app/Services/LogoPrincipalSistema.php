@@ -36,7 +36,7 @@ class LogoPrincipalSistema
     {
         $config = self::configuracion();
         return $config->idempresa_logo_principal === null
-            ? LogoEmpresa::EMPRESA_LEGADO : (int) $config->idempresa_logo_principal;
+            ? EmpresaInstalacion::idOriginal() : (int) $config->idempresa_logo_principal;
     }
 
     // Evita caché sin almacenar imágenes en BD. También funciona antes de iniciar sesión.
@@ -45,6 +45,16 @@ class LogoPrincipalSistema
         $ruta = public_path(self::RUTA);
         $hash = is_file($ruta) ? @hash_file('sha256', $ruta) : false;
         return asset(self::RUTA) . ($hash ? '?v=' . substr($hash, 0, 16) : '');
+    }
+
+    public static function nombre()
+    {
+        try {
+            $empresa = Empresa::find(self::idSeleccionado());
+            return $empresa && trim((string) $empresa->nombre) !== '' ? $empresa->nombre : 'Sistema de Gestión';
+        } catch (\Throwable $e) {
+            return 'Sistema de Gestión';
+        }
     }
 
     public static function estado()
@@ -90,7 +100,7 @@ class LogoPrincipalSistema
     private static function preservarEmpresaOriginal()
     {
         DB::transaction(function () {
-            $original = Empresa::where('id', LogoEmpresa::EMPRESA_LEGADO)->lockForUpdate()->firstOrFail();
+            $original = Empresa::where('id', EmpresaInstalacion::idOriginal())->lockForUpdate()->firstOrFail();
             $ruta = LogoEmpresa::rutaPublica($original);
             if (LogoEmpresa::esPropio($original->id, $ruta) && self::esPng(public_path($ruta))) return;
 
@@ -130,7 +140,7 @@ class LogoPrincipalSistema
         self::configuracion(); // fallar antes de modificar imágenes si la configuración no es única
         $empresa = Empresa::findOrFail($id);
         $ruta = LogoEmpresa::rutaPublica($empresa);
-        if (!$ruta || ($id !== LogoEmpresa::EMPRESA_LEGADO && !self::esPng(public_path($ruta)))) {
+        if (!$ruta || ($id !== EmpresaInstalacion::idOriginal() && !self::esPng(public_path($ruta)))) {
             abort(422, 'La empresa seleccionada debe tener un logo registrado y válido.');
         }
 

@@ -25,7 +25,7 @@ class ArticuloController extends Controller
     {
         // Solo el NIT original puede recurrir a sus propios campos históricos si no
         // hay una fila en la tabla nueva (compatibilidad con importaciones antiguas).
-        if ((string) $empresa->nit === \App\Services\CategoriaSiatCatalogo::NIT_ORIGINAL) {
+        if ((string) $empresa->nit === \App\Services\CategoriaSiatCatalogo::esOriginal($empresa)) {
             return [
                 DB::raw('COALESCE(ces.codigoProductoSin, categorias.codigoProductoSin) as codigoProductoSin'),
                 DB::raw('COALESCE(ces.actividadEconomica, categorias.actividadEconomica) as actividadEconomica'),
