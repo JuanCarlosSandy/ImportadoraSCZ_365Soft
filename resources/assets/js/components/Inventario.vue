@@ -75,6 +75,8 @@
   @click="exportarInventario"
   class="p-button-info p-button-sm btn-sm-input"
 />
+<Button :label="mostrarLabel ? 'Importar' : ''" icon="pi pi-upload" @click="abrirModalImportar()"
+                class="p-button-success p-button-sm btn-sm-input" />
       </div>
     </div>
 
